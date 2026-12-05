@@ -400,7 +400,7 @@ jobs:
             -DLICHII_USE_BUNDLED_SDL3=ON
             -DVulkanHeaders_FORCE_BUNDLED=ON
             -DVulkanUtilityLibraries_FORCE_BUNDLED=ON
-            -DENABLE_UPDATE_CHECKER=OFF
+            -DENABLE_UPDATE_CHECKER=ON
             -DLICHII_BUILD_TAG=build-${{ github.run_number }}
             "-DLICHII_USE_PENDING_RELEASE_NOTES=$LICHII_USE_PENDING_RELEASE_NOTES"
             -DLICHII_BUILD_PLATFORM=${{ matrix.platform }}
@@ -482,7 +482,7 @@ jobs:
             -DENABLE_FLYHIGH=ON \
             -DENABLE_QT_TRANSLATION=ON \
             -DLICHII_USE_BUNDLED_SDL3=ON \
-            -DENABLE_UPDATE_CHECKER=OFF \
+            -DENABLE_UPDATE_CHECKER=ON \
             -DLICHII_BUILD_TAG=build-${{ github.run_number }} \
             "-DLICHII_USE_PENDING_RELEASE_NOTES=$LICHII_USE_PENDING_RELEASE_NOTES" \
             -DLICHII_BUILD_PLATFORM=${{ matrix.platform }} \
@@ -515,7 +515,7 @@ jobs:
             "-DOPENSSL_ROOT_DIR=$(brew --prefix openssl)" \
             -DVulkanHeaders_FORCE_BUNDLED=ON \
             -DVulkanUtilityLibraries_FORCE_BUNDLED=ON \
-            -DENABLE_UPDATE_CHECKER=OFF \
+            -DENABLE_UPDATE_CHECKER=ON \
             -DLICHII_BUILD_TAG=build-${{ github.run_number }} \
             "-DLICHII_USE_PENDING_RELEASE_NOTES=$LICHII_USE_PENDING_RELEASE_NOTES" \
             -DLICHII_BUILD_PLATFORM=${{ matrix.platform }} \
@@ -540,6 +540,7 @@ jobs:
           ccache --zero-stats
           start=$(date +%s)
           targets="lichii lichii-cmd"
+          if [[ "${{ matrix.platform }}" == windows* ]]; then targets="$targets lichii-updater"; fi
           if [[ '${{ matrix.pgo }}' == 'true' ]]; then
             if cmake --build build/release --target $targets --parallel 2>&1 |
                 tee --output-error=warn "$RUNNER_TEMP/pgo-build.log"; then
@@ -750,7 +751,7 @@ jobs:
         if: startsWith(matrix.platform, 'windows')
         shell: pwsh
         run: |
-          foreach ($file in 'SwatchHub2.exe', 'eden-cli.exe', 'flyhigh.dll', 'licenses/flyhigh/LICENSE', 'licenses/flyhigh/NOTICE') {
+          foreach ($file in 'SwatchHub2.exe', 'SwatchHub2-updater.exe', 'eden-cli.exe', 'flyhigh.dll', 'licenses/flyhigh/LICENSE', 'licenses/flyhigh/NOTICE') {
             if (-not (Test-Path "build/release/bin/$file" -PathType Leaf)) {
               throw "build/release/bin/$file was not produced"
             }
@@ -915,7 +916,7 @@ jobs:
           # Swatch Hub 2 builds one Windows binary. A single matching artifact is unpacked straight
           # into artifacts/ (no sub-folder), so zip that folder as the whole program.
           if [[ -f artifacts/SwatchHub2.exe ]]; then
-            (cd artifacts && zip -qr "${GITHUB_WORKSPACE}/dist/Swatch-Hub-2-windows-x86_64.zip" .)
+            (cd artifacts && zip -qr "${GITHUB_WORKSPACE}/dist/SwatchHub2-windows-x86_64-pgo.zip" .)
             ls -la dist
             exit 0
           fi
@@ -997,7 +998,7 @@ jobs:
           Windows packages are in-place zip files: extract and run \`SwatchHub2.exe\`.
 
           $({
-            row "amd64 / x86_64" "$(link zip Swatch-Hub-2-windows-x86_64.zip)" "" "Unzip and run SwatchHub2.exe"
+            row "amd64 / x86_64" "$(link zip SwatchHub2-windows-x86_64-pgo.zip)" "" "Unzip and run SwatchHub2.exe. Already have it? Use Settings → System Update"
           } | table)
 
           ## macOS

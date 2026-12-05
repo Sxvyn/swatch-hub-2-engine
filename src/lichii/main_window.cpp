@@ -8326,6 +8326,14 @@ SwatchHub::HomeActions MainWindow::SwatchActions(bool overlay) {
             swatch_overlay->ShowOverlay(render_window);
         }
     };
+#ifdef ENABLE_UPDATE_CHECKER
+    a.check_updates = [this, overlay] {
+        if (overlay && swatch_overlay->isVisible()) {
+            swatch_overlay->hide();
+        }
+        CheckForUpdates(true);
+    };
+#endif
     a.properties = [this](const SwatchHub::GameEntry& game) {
         OnGameListOpenPerGameProperties(game.program_id, game.path.toStdString());
     };

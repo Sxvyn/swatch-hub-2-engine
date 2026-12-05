@@ -350,7 +350,7 @@ if (ENABLE_QT)
     lichii_add_version_info(lichii "Swatch Hub 2" SwatchHub2.exe)
     if (WIN32 AND ENABLE_UPDATE_CHECKER)
         add_subdirectory(updater)
-        lichii_add_version_info(lichii-updater "Lichii update installer" lichii-updater.exe)
+        lichii_add_version_info(lichii-updater "Swatch Hub 2 update installer" SwatchHub2-updater.exe)
     endif()
 endif()
 

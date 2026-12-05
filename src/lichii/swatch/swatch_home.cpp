@@ -58,7 +58,9 @@ const SettingsCard Cards[] = {
     {QT_TRANSLATE_NOOP("SwatchHome", "System"), QT_TRANSLATE_NOOP("SwatchHome", "Console, region, profiles"), "cpu", QColor(255, 107, 125)},
     {QT_TRANSLATE_NOOP("SwatchHome", "Multiplayer"), QT_TRANSLATE_NOOP("SwatchHome", "Local wireless, LAN, online"), "users", QColor(61, 220, 151)},
     {QT_TRANSLATE_NOOP("SwatchHome", "Shortcuts"), QT_TRANSLATE_NOOP("SwatchHome", "Keyboard and controller hotkeys"), "keyboard", QColor(255, 196, 64)},
+    {QT_TRANSLATE_NOOP("SwatchHome", "System Update"), QT_TRANSLATE_NOOP("SwatchHome", "Get the newest Swatch Hub 2"), "download", QColor(46, 230, 224)},
 };
+constexpr int UpdateCard = 8;
 constexpr int CardCount = int(sizeof(Cards) / sizeof(Cards[0]));
 QString Tr(const char* text) {
     return QCoreApplication::translate("SwatchHome", text);
@@ -101,6 +103,9 @@ Home::Home(HomeActions actions_, QWidget* parent) : QWidget(parent), actions{std
              QMenu menu(this);
              if (has_running) {
                  menu.addAction(tr("Close %1").arg(running.title), this, [this] { ConfirmClose(); });
+             }
+             if (actions.check_updates) {
+                 menu.addAction(tr("Check for updates"), this, [this] { actions.check_updates(); });
              }
              menu.addAction(tr("Quit Swatch Hub 2"), this, [this] { if (actions.quit) actions.quit(); });
              const QRectF r = DockRect(int(dock.size()) - 1);
@@ -466,7 +471,9 @@ void Home::Navigate(Qt::Key key) {
         case Qt::Key_Enter:
         case Qt::Key_Return:
             if (mode == Mode::Settings) {
-                if (actions.settings_category) actions.settings_category(grid_sel);
+                if (grid_sel == UpdateCard) {
+                    if (actions.check_updates) actions.check_updates();
+                } else if (actions.settings_category) actions.settings_category(grid_sel);
                 else if (actions.settings) actions.settings();
             } else if (grid_sel < games.size()) {
                 const GameEntry g = games[grid_sel];
@@ -992,11 +999,11 @@ QRectF Home::GridRect(int index) const {
     const int cols = GridColumns();
     const qreal gap = 36 * u;
     const qreal w = mode == Mode::Settings ? 380 * u : 230 * u;
-    const qreal h = mode == Mode::Settings ? 210 * u : 230 * u;
-    const qreal cell_h = mode == Mode::Settings ? h + gap : h + 74 * u;
+    const qreal h = mode == Mode::Settings ? 196 * u : 230 * u;
+    const qreal cell_h = mode == Mode::Settings ? h + 30 * u : h + 74 * u;
     const qreal total = cols * w + (cols - 1) * gap;
     const qreal left = (width() - total) / 2;
-    const qreal top = mode == Mode::Settings ? 290 * u : 230 * u;
+    const qreal top = mode == Mode::Settings ? 250 * u : 230 * u;
     const int row = index / cols, col = index % cols;
     return QRectF(left + col * (w + gap), top + row * cell_h - grid_scroll, w, h);
 }
@@ -1153,6 +1160,10 @@ void Home::PaintIcon(QPainter& p, const QString& name, const QRectF& r, const QC
         p.drawPolyline(QPolygonF({QPointF(r.right() - c, r.top()), r.topRight(), QPointF(r.right(), r.top() + c)}));
         p.drawPolyline(QPolygonF({QPointF(r.right(), r.bottom() - c), r.bottomRight(), QPointF(r.right() - c, r.bottom())}));
         p.drawPolyline(QPolygonF({QPointF(r.left() + c, r.bottom()), r.bottomLeft(), QPointF(r.left(), r.bottom() - c)}));
+    } else if (name == QStringLiteral("download")) {
+        p.drawLine(QPointF(r.center().x(), r.top()), QPointF(r.center().x(), r.top() + w * 0.62));
+        p.drawPolyline(QPolygonF({QPointF(r.center().x() - w * 0.24, r.top() + w * 0.4), QPointF(r.center().x(), r.top() + w * 0.64), QPointF(r.center().x() + w * 0.24, r.top() + w * 0.4)}));
+        p.drawPolyline(QPolygonF({QPointF(r.left(), r.top() + w * 0.66), QPointF(r.left(), r.bottom()), QPointF(r.right(), r.bottom()), QPointF(r.right(), r.top() + w * 0.66)}));
     } else if (name == QStringLiteral("globe")) {
         p.drawEllipse(r);
         p.drawEllipse(QRectF(r.center().x() - w * 0.22, r.top(), w * 0.44, w));

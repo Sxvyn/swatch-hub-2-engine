@@ -20,3 +20,6 @@ endif()
 if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     target_compile_options(lichii-updater PRIVATE -fno-profile-instr-use)
 endif()
+
+# Swatch Hub 2
+set_target_properties(lichii-updater PROPERTIES OUTPUT_NAME "SwatchHub2-updater")

@@ -42,6 +42,8 @@ struct HomeActions {
     /// Opens the full settings on one category: 0 General, 1 Library, 2 Graphics, 3 Audio,
     /// 4 Controls, 5 System, 6 Multiplayer, 7 Shortcuts.
     std::function<void(int)> settings_category;
+    /// Looks for a newer Swatch Hub 2 on GitHub and offers to install it.
+    std::function<void()> check_updates;
 };
 
 class Home final : public QWidget {

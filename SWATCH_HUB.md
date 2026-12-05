@@ -21,8 +21,12 @@ Home screen that runs your games itself. It is built on [Lichii](https://github.
 - **Branding**: `SwatchHub2.exe`, window title, icon and Swatch teal accents. Every "Lichii" in the
   interface reads "Swatch Hub 2" (`swatch_rebrand.h`), except the credits in About. Lichii's
   "What's new" window and in-game menu are replaced by Swatch Hub 2's.
-- **Builds**: `.github/workflows/release-binaries.yml` builds the Windows binary (profile-guided)
-  on pushes to `swatch-hub-2`, with Lichii's update checker off so it never replaces this program.
+- **Updates from your own GitHub**: Swatch Hub 2 checks `Sxvyn/swatch-hub-2-engine` releases on
+  startup, and **Settings → System Update** (or Power → Check for updates) checks on demand. A newer
+  `build-N` release with `SwatchHub2-windows-x86_64-pgo.zip` is downloaded and installed in place
+  by `SwatchHub2-updater.exe`, then Swatch Hub 2 restarts. Settings, keys and games are kept.
+- **Builds**: `.github/workflows/release-binaries.yml` builds the Windows binary (profile-guided) on
+  every push to `swatch-hub-2` and publishes it as a release, which is what the updater picks up.
 - **Hub bridge** (`src/lichii/hub/`): optional pipe for an external launcher, kept for compatibility.
 
 ## Your files
