@@ -778,12 +778,12 @@ MainWindow::MainWindow(bool has_broken_vulkan)
             [this] { HubBridge::ExportLibrary(game_list->GetModel()); });
     if (HubBridge::Enabled()) {
         HubBridge::Actions hub_actions;
-        hub_actions.status = [this] {
+        hub_actions.status = [this]() -> QString {
             if (!emulation_running) {
                 return QStringLiteral("idle");
             }
             const bool running = QtCommon::emu_thread && QtCommon::emu_thread->IsRunning();
-            return (running ? QStringLiteral("running ") : QStringLiteral("paused ")) +
+            return QString(running ? QStringLiteral("running ") : QStringLiteral("paused ")) +
                    current_game_title;
         };
         hub_actions.pause = [this] {
