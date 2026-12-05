@@ -39,6 +39,9 @@ struct HomeActions {
     std::function<void()> fullscreen;
     std::function<void()> quit;
     std::function<void(const GameEntry&)> properties;
+    /// Opens the full settings on one category: 0 General, 1 Library, 2 Graphics, 3 Audio,
+    /// 4 Controls, 5 System, 6 Multiplayer, 7 Shortcuts.
+    std::function<void(int)> settings_category;
 };
 
 class Home final : public QWidget {
@@ -73,6 +76,7 @@ protected:
 
 private:
     enum class Zone { Row, Dock, Avatar };
+    enum class Mode { Home, Library, Settings };
     enum class Kind { Game, Running, AllSoftware, Empty };
     struct Item {
         Kind kind;
@@ -95,6 +99,13 @@ private:
     void Tick();
     void UpdateBackground();
     void FollowContainer();
+    void SetMode(Mode m);
+    void MoveGrid(int dx, int dy);
+    int GridColumns() const;
+    QRectF GridRect(int index) const;
+    int GridCount() const;
+    int HitGrid(const QPointF& p) const;
+    void PaintGrid(QPainter& p);
 
     qreal Unit() const;
     QRectF TileRect(int index, qreal scroll) const;
@@ -119,6 +130,9 @@ private:
     QString user_name;
 
     Zone zone = Zone::Row;
+    Mode mode = Mode::Home;
+    int grid_sel = 0;
+    qreal grid_scroll = 0;
     int sel = 0;
     int dock_sel = 0;
     qreal scroll = 0;

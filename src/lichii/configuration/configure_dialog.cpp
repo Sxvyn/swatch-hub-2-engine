@@ -977,6 +977,9 @@ void ConfigureDialog::BuildSettings() {
         tr("Shortcuts"), tr("Click a keyboard or controller binding to change it."),
         QStringLiteral("keyboard"), Tints::Gold());
 
+    category_ids = {general, library, graphics, audio, controls, system_page, multiplayer, shortcuts};
+    setWindowTitle(tr("Swatch Hub 2 Settings"));
+
     settings_page->SetBuilder(general, [this, general, library, controls] {
         BuildGeneral(general, library, controls);
     });
@@ -2803,5 +2806,11 @@ void ConfigureDialog::OpenGetStarted(int controls, const QList<PresetCard*>& pre
         settings_page->SetCategory(controls);
         input_tab->PlayerTabs()->setCurrentIndex(0);
         settings_page->SetCategory(mapping_page);
+    }
+}
+
+void ConfigureDialog::OpenCategory(int which) {
+    if (which >= 0 && which < int(category_ids.size()) && category_ids[which] >= 0) {
+        settings_page->SetCategory(category_ids[which]);
     }
 }

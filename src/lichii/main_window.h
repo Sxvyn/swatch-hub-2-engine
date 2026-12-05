@@ -700,6 +700,7 @@ private:
     SwatchHub::PadInput* swatch_pad = nullptr;
     QWidget* swatch_container = nullptr;
     bool swatch_paused_game = false;
+    int swatch_settings_category = -1;
     void SetupSwatchHome(bool launching_content);
     SwatchHub::HomeActions SwatchActions(bool overlay);
     SwatchHub::GameEntry SwatchCurrentGame();

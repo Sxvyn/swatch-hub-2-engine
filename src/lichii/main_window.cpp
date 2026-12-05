@@ -48,6 +48,7 @@
 #include "lichii/hub/hub_bridge.h"
 #include "lichii/swatch/swatch_glue.h"
 #include "lichii/swatch/swatch_home.h"
+#include "lichii/swatch/swatch_rebrand.h"
 #include "lichii/game/game_list.h"
 #include "lichii/mod_store/mod_store_dialog.h"
 #include "lichii/nup_dialogs.h"
@@ -5261,6 +5262,16 @@ void MainWindow::OnConfigure() {
         return Spotlight::BackgroundTone() != themed_tone;
     };
 
+    if (swatch_settings_category >= 0) {
+        configure_dialog.OpenCategory(swatch_settings_category);
+        swatch_settings_category = -1;
+    }
+    // Part of Swatch Hub 2: settings fill the app instead of floating as a separate window
+    if (isFullScreen() || (render_window && render_window->isFullScreen())) {
+        configure_dialog.setWindowState(Qt::WindowFullScreen);
+    } else {
+        configure_dialog.setGeometry(geometry());
+    }
     const auto result = configure_dialog.exec();
     if (result != QDialog::Accepted && !UISettings::values.configuration_applied &&
         !UISettings::values.reset_to_defaults) {
@@ -5947,6 +5958,9 @@ void MainWindow::OnInstallDecryptionKeys() {
 }
 
 void MainWindow::MaybeShowStartupWhatsNew() {
+    // Swatch Hub 2 has its own notes; Lichii's "What's new" window never opens on startup
+    startup_whats_new_pending = false;
+    return;
     if (!startup_whats_new_pending || !isVisible() || UISettings::values.first_start.GetValue() ||
         boot_in_progress || emulation_running || close_pending) {
         return;
@@ -7367,6 +7381,9 @@ void MainWindow::UpdateStatusBar() {
 }
 
 void MainWindow::ToggleInGameMenu() {
+    // Swatch Hub 2: one in-game menu, the Home overlay
+    SwatchHomePressed();
+    return;
     if (ingame_menu->isVisible()) {
         ingame_menu->hide();
         return;
@@ -8142,6 +8159,8 @@ void MainWindow::LoadTranslation() {
         loaded = translator.load(QString::fromStdString(language), QStringLiteral(":/languages/"));
     }
 
+    static SwatchHub::Rebrand swatch_rebrand;
+    qApp->removeTranslator(&swatch_rebrand);
     if (loaded) {
         qApp->installTranslator(&translator);
     } else if (!language.empty() && language != "en") {
@@ -8153,6 +8172,8 @@ void MainWindow::LoadTranslation() {
         LOG_WARNING(Frontend, "No UI translation for \"{}\" in this build, showing English",
                     language);
     }
+    // Last installed is asked first: Swatch Hub 2's name wins over Lichii's in every language
+    qApp->installTranslator(&swatch_rebrand);
 }
 
 void MainWindow::OnLanguageChanged(const QString& locale) {
@@ -8275,13 +8296,7 @@ SwatchHub::HomeActions MainWindow::SwatchActions(bool overlay) {
     a.start = [this](const SwatchHub::GameEntry& game) { SwatchStartGame(game.path, game.title); };
     a.resume = [this] { SwatchResume(); };
     a.close_game = [this] { SwatchStopGame(); };
-    if (!overlay) {
-        a.all_software = [this] {
-            // Lichii's full library sits underneath: show it, Home brings Swatch back
-            swatch_home->hide();
-            game_list->SetControllerEnabled(true);
-        };
-    }
+    (void)overlay; // All Software is Swatch Home's own grid in both modes
     a.add_games = [this] { OnGameListAddDirectory(); };
     a.album = [] {
         QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdString(
@@ -8299,6 +8314,18 @@ SwatchHub::HomeActions MainWindow::SwatchActions(bool overlay) {
         }
     };
     a.quit = [this] { close(); };
+    a.settings_category = [this, overlay](int category) {
+        // Settings cover the app; from the in-game overlay, Home steps aside and comes back after
+        const bool was_open = overlay && swatch_overlay->isVisible();
+        if (was_open) {
+            swatch_overlay->hide();
+        }
+        swatch_settings_category = category;
+        OnConfigure();
+        if (was_open && emulation_running && render_window->isVisible()) {
+            swatch_overlay->ShowOverlay(render_window);
+        }
+    };
     a.properties = [this](const SwatchHub::GameEntry& game) {
         OnGameListOpenPerGameProperties(game.program_id, game.path.toStdString());
     };

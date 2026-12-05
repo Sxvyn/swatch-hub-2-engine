@@ -15,7 +15,12 @@ Home screen that runs your games itself. It is built on [Lichii](https://github.
 - **Controller navigation** (`src/lichii/swatch/swatch_glue.*`): D-pad or left stick to move,
   **A** to start, **B** to go back, **X** or **+** for options. Home + other buttons keeps working
   for Lichii's own shortcuts.
-- **Branding**: `SwatchHub2.exe`, window title and icon.
+- **Settings and All Software in Home**: the Settings button opens Swatch Hub 2's own settings menu
+  (General, Library, Graphics, Audio, Controls, System, Multiplayer, Shortcuts); each opens the full
+  settings on that page, filling the app window. All Software is Home's own grid of every game.
+- **Branding**: `SwatchHub2.exe`, window title, icon and Swatch teal accents. Every "Lichii" in the
+  interface reads "Swatch Hub 2" (`swatch_rebrand.h`), except the credits in About. Lichii's
+  "What's new" window and in-game menu are replaced by Swatch Hub 2's.
 - **Builds**: `.github/workflows/release-binaries.yml` builds the Windows binary (profile-guided)
   on pushes to `swatch-hub-2`, with Lichii's update checker off so it never replaces this program.
 - **Hub bridge** (`src/lichii/hub/`): optional pipe for an external launcher, kept for compatibility.

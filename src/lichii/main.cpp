@@ -12,6 +12,7 @@
 #include <system_error>
 #include <vector>
 #include <QApplication>
+#include <QGuiApplication>
 
 #include "common/fs/fs_paths.h"
 #include "common/fs/path_util.h"
@@ -197,6 +198,8 @@ int main(int argc, char* argv[]) {
     // Init settings params
     QCoreApplication::setOrganizationName(QStringLiteral("eden"));
     QCoreApplication::setApplicationName(QStringLiteral("Lichii"));
+    // Data folders keep the Lichii name (existing setups keep working); everything shown says Swatch Hub 2
+    QGuiApplication::setApplicationDisplayName(QStringLiteral("Swatch Hub 2"));
 
     // Increases the maximum open file limit.
     // TODO: This should be common to all frontends.

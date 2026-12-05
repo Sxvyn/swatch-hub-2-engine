@@ -85,6 +85,10 @@ public:
 
     void ApplyConfiguration();
 
+    /// Swatch Hub 2: open on one category. 0 General, 1 Library, 2 Graphics, 3 Audio,
+    /// 4 Controls, 5 System, 6 Multiplayer, 7 Shortcuts.
+    void OpenCategory(int which);
+
     /// Drop the controller edits that were not applied; the Controls tab changes them live.
     void RestoreInputConfiguration();
 
@@ -205,6 +209,7 @@ private:
     std::unique_ptr<ConfigureWeb> web_tab;
 
     Spotlight::SettingsPage* settings_page = nullptr;
+    std::array<int, 8> category_ids{-1, -1, -1, -1, -1, -1, -1, -1};
     Spotlight::ToggleSwitch* start_fullscreen = nullptr;
     QSlider* background_tone = nullptr;
     QVector<UISettings::GameDir> game_dirs;
