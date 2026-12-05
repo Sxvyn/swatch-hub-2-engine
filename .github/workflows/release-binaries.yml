@@ -912,6 +912,13 @@ jobs:
           # Asset names drop the commit sha: the release tag already identifies the build, and
           # stable names let the notes table link to them.
           strip_sha() { sed "s/-${GITHUB_SHA}//" <<< "$1"; }
+          # Swatch Hub 2 builds one Windows binary. A single matching artifact is unpacked straight
+          # into artifacts/ (no sub-folder), so zip that folder as the whole program.
+          if [[ -f artifacts/SwatchHub2.exe ]]; then
+            (cd artifacts && zip -qr "${GITHUB_WORKSPACE}/dist/Swatch-Hub-2-windows-x86_64.zip" .)
+            ls -la dist
+            exit 0
+          fi
           for artifact in artifacts/*/; do
             name=$(basename "$artifact")
             if compgen -G "$artifact*.AppImage" > /dev/null; then
@@ -990,7 +997,7 @@ jobs:
           Windows packages are in-place zip files: extract and run \`SwatchHub2.exe\`.
 
           $({
-            row "amd64 / x86_64" "$(link zip lichii-windows-x86_64.zip)" "$(link "PGO zip" lichii-windows-x86_64-pgo.zip)" "Both built with clang-cl and ThinLTO; the PGO zip adds a profile trained on Ocarina of Time"
+            row "amd64 / x86_64" "$(link zip Swatch-Hub-2-windows-x86_64.zip)" "" "Unzip and run SwatchHub2.exe"
           } | table)
 
           ## macOS
