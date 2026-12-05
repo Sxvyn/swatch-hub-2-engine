@@ -10,7 +10,9 @@
 #pragma once
 
 #include <functional>
+#include <QDateTime>
 #include <QHash>
+#include <QImage>
 #include <QPixmap>
 #include <QString>
 #include <QTimer>
@@ -25,6 +27,18 @@ struct GameEntry {
     quint64 program_id = 0;
     QPixmap icon;
     qint64 last_played = 0; // seconds since epoch, 0 = never
+};
+
+struct UserEntry {
+    QString name;
+    QPixmap icon;
+    int index = 0; // the emulated console's user slot
+};
+
+/// A download in progress; shown on Home with a progress bar.
+struct InstallEntry {
+    QString title;
+    int percent = 0;
 };
 
 struct HomeActions {
@@ -44,6 +58,15 @@ struct HomeActions {
     std::function<void(int)> settings_category;
     /// Looks for a newer Swatch Hub 2 on GitHub and offers to install it.
     std::function<void()> check_updates;
+    /// Makes `index` the user whose saves are used.
+    std::function<void(int)> set_user;
+    /// Creates a user (asks for a name and picture); MainWindow then calls SetUsers.
+    std::function<void()> add_user;
+    std::function<void(int)> change_user_picture;
+    /// Opens the built-in web browser.
+    std::function<void()> web;
+    /// Lets the player pick the folder downloads go to.
+    std::function<void()> choose_downloads_folder;
 };
 
 class Home final : public QWidget {
@@ -57,6 +80,12 @@ public:
     void ClearRunning();
     bool HasRunning() const { return has_running; }
     void SetUserName(const QString& name);
+    void SetUsers(QVector<UserEntry> users, int current);
+    void SetInstalls(QVector<InstallEntry> installs);
+    /// Screenshots live here (newest first in Album).
+    void SetAlbumFolder(const QString& folder);
+    /// The paused game's last frame, drawn behind the overlay.
+    void SetBackdrop(const QImage& frame);
 
     /// Shows Home as a see-through window over `over` (the game window), with the game paused.
     void ShowOverlay(QWidget* over);
@@ -78,11 +107,17 @@ protected:
 
 private:
     enum class Zone { Row, Dock, Avatar };
-    enum class Mode { Home, Library, Settings };
-    enum class Kind { Game, Running, AllSoftware, Empty };
+    enum class Mode { Home, Library, Settings, Album, Viewer, Users };
+    enum class Kind { Game, Running, AllSoftware, Empty, Installing };
     struct Item {
         Kind kind;
         GameEntry game;
+        int percent = 0;
+    };
+    struct Shot {
+        QString path;
+        QDateTime when;
+        quint64 program_id = 0;
     };
     struct DockButton {
         QString label;
@@ -108,6 +143,15 @@ private:
     int GridCount() const;
     int HitGrid(const QPointF& p) const;
     void PaintGrid(QPainter& p);
+    void PaintUsers(QPainter& p);
+    void PaintViewer(QPainter& p);
+    void LoadAlbum();
+    QPixmap Thumb(int index);
+    QString GameTitleFor(quint64 program_id) const;
+    void PickUserThenStart(const GameEntry& game);
+    void UserMenu(int user);
+    QRectF AvatarRect(int index) const;
+    QRectF UserCardRect(int index) const;
 
     qreal Unit() const;
     QRectF TileRect(int index, qreal scroll) const;
@@ -125,6 +169,17 @@ private:
 
     HomeActions actions;
     QVector<GameEntry> games;
+    QVector<UserEntry> users;
+    int current_user = 0;
+    int avatar_sel = 0;
+    int user_pick = 0;
+    GameEntry pending_start;
+    bool has_pending = false;
+    QVector<InstallEntry> installs;
+    QString album_folder;
+    QVector<Shot> shots;
+    QHash<QString, QPixmap> thumbs;
+    QImage backdrop;
     GameEntry running;
     bool has_running = false;
     QVector<Item> items;

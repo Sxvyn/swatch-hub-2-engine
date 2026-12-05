@@ -13,7 +13,14 @@
 #include <QLinearGradient>
 #include <QLocale>
 #include <QTime>
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+#include <QImageReader>
 #include <QMenu>
+#include <QDesktopServices>
+#include <QUrl>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
@@ -59,8 +66,10 @@ const SettingsCard Cards[] = {
     {QT_TRANSLATE_NOOP("SwatchHome", "Multiplayer"), QT_TRANSLATE_NOOP("SwatchHome", "Local wireless, LAN, online"), "users", QColor(61, 220, 151)},
     {QT_TRANSLATE_NOOP("SwatchHome", "Shortcuts"), QT_TRANSLATE_NOOP("SwatchHome", "Keyboard and controller hotkeys"), "keyboard", QColor(255, 196, 64)},
     {QT_TRANSLATE_NOOP("SwatchHome", "System Update"), QT_TRANSLATE_NOOP("SwatchHome", "Get the newest Swatch Hub 2"), "download", QColor(46, 230, 224)},
+    {QT_TRANSLATE_NOOP("SwatchHome", "Downloads"), QT_TRANSLATE_NOOP("SwatchHome", "Where web downloads are saved"), "folder", QColor(255, 107, 125)},
 };
 constexpr int UpdateCard = 8;
+constexpr int DownloadsCard = 9;
 constexpr int CardCount = int(sizeof(Cards) / sizeof(Cards[0]));
 QString Tr(const char* text) {
     return QCoreApplication::translate("SwatchHome", text);
@@ -89,11 +98,15 @@ Home::Home(HomeActions actions_, QWidget* parent) : QWidget(parent), actions{std
     user_name = QStringLiteral("Player");
 
     dock = {
+        {tr("Web"), QStringLiteral("compass"), QColor(255, 93, 115), [this] { if (actions.web) actions.web(); }},
         {tr("All Software"), QStringLiteral("grid"), QColor(255, 176, 32), [this] {
              if (actions.all_software) actions.all_software(); else SetMode(Mode::Library);
          }},
         {tr("Add Games"), QStringLiteral("plus"), QColor(61, 220, 151), [this] { if (actions.add_games) actions.add_games(); }},
-        {tr("Album"), QStringLiteral("album"), QColor(47, 155, 255), [this] { if (actions.album) actions.album(); }},
+        {tr("Album"), QStringLiteral("album"), QColor(47, 155, 255), [this] {
+             if (!album_folder.isEmpty()) { LoadAlbum(); SetMode(Mode::Album); }
+             else if (actions.album) actions.album();
+         }},
         {tr("Controllers"), QStringLiteral("pad"), QColor(184, 192, 204), [this] {
              if (actions.settings_category) actions.settings_category(4); else if (actions.controllers) actions.controllers();
          }},
@@ -169,6 +182,41 @@ void Home::ClearRunning() {
     Select(std::min(sel, int(items.size()) - 1));
 }
 
+void Home::SetUsers(QVector<UserEntry> users_, int current) {
+    users = std::move(users_);
+    current_user = current;
+    avatar_sel = std::clamp(avatar_sel, 0, int(users.size()));
+    user_pick = std::clamp(user_pick, 0, int(users.size()));
+    update();
+}
+
+void Home::SetInstalls(QVector<InstallEntry> installs_) {
+    const bool changed_count = installs_.size() != installs.size();
+    installs = std::move(installs_);
+    if (changed_count) {
+        const int keep = sel;
+        Rebuild();
+        Select(keep);
+    }
+    for (Item& it : items) {
+        if (it.kind == Kind::Installing) {
+            for (const auto& in : std::as_const(installs)) {
+                if (in.title == it.game.title) it.percent = in.percent;
+            }
+        }
+    }
+    update();
+}
+
+void Home::SetAlbumFolder(const QString& folder) {
+    album_folder = folder;
+}
+
+void Home::SetBackdrop(const QImage& frame) {
+    backdrop = frame;
+    update();
+}
+
 void Home::SetUserName(const QString& name) {
     user_name = name.isEmpty() ? QStringLiteral("Player") : name;
     update();
@@ -178,6 +226,11 @@ void Home::Rebuild() {
     items.clear();
     if (has_running) {
         items.push_back({Kind::Running, running});
+    }
+    for (const auto& in : std::as_const(installs)) {
+        GameEntry g;
+        g.title = in.title;
+        items.push_back({Kind::Installing, g, in.percent});
     }
     int shown = 0;
     for (const auto& g : std::as_const(games)) {
@@ -237,6 +290,9 @@ void Home::ShowEmbedded(QWidget* container_) {
     raise();
     setFocus();
     frame_timer.start();
+    if (mode == Mode::Users) {
+        mode = Mode::Home;
+    }
 }
 
 void Home::FollowContainer() {
@@ -353,8 +409,12 @@ void Home::Move(int dx, int dy) {
         } else if (dy < 0) {
             zone = Zone::Row;
         }
-    } else if (zone == Zone::Avatar && dy > 0) {
-        zone = Zone::Row;
+    } else if (zone == Zone::Avatar) {
+        if (dy > 0) {
+            zone = Zone::Row;
+        } else if (dx) {
+            avatar_sel = std::clamp(avatar_sel + dx, 0, int(users.size())); // last = add user
+        }
     }
     update();
 }
@@ -364,7 +424,15 @@ void Home::Activate() {
         dock[dock_sel].act();
         return;
     }
-    if (zone == Zone::Avatar || items.isEmpty()) {
+    if (zone == Zone::Avatar) {
+        if (avatar_sel < users.size()) {
+            UserMenu(avatar_sel);
+        } else if (actions.add_user) {
+            actions.add_user();
+        }
+        return;
+    }
+    if (items.isEmpty()) {
         return;
     }
     const Item& it = items[sel];
@@ -384,9 +452,9 @@ void Home::Activate() {
                 return;
             }
         }
-        if (actions.start) {
-            actions.start(it.game);
-        }
+        PickUserThenStart(it.game);
+        break;
+    case Kind::Installing:
         break;
     case Kind::AllSoftware:
         if (actions.all_software) {
@@ -461,6 +529,69 @@ void Home::Navigate(Qt::Key key) {
         QApplication::postEvent(target, new QKeyEvent(QEvent::KeyRelease, k, Qt::NoModifier));
         return;
     }
+    if (mode == Mode::Users) {
+        const int count = int(users.size()) + 1; // last card adds a user
+        switch (key) {
+        case Qt::Key_Left: user_pick = std::max(0, user_pick - 1); break;
+        case Qt::Key_Right: user_pick = std::min(count - 1, user_pick + 1); break;
+        case Qt::Key_Escape: mode = Mode::Home; has_pending = false; break;
+        case Qt::Key_Enter:
+        case Qt::Key_Return:
+            if (user_pick < users.size()) {
+                const int index = users[user_pick].index;
+                mode = Mode::Home;
+                if (actions.set_user) actions.set_user(index);
+                current_user = index;
+                if (has_pending) {
+                    has_pending = false;
+                    if (actions.start) actions.start(pending_start);
+                }
+            } else if (actions.add_user) {
+                actions.add_user();
+            }
+            break;
+        default: break;
+        }
+        update();
+        return;
+    }
+    if (mode == Mode::Viewer) {
+        switch (key) {
+        case Qt::Key_Left: grid_sel = std::max(0, grid_sel - 1); break;
+        case Qt::Key_Right: grid_sel = std::min(int(shots.size()) - 1, grid_sel + 1); break;
+        case Qt::Key_Escape: mode = Mode::Album; break;
+        case Qt::Key_Menu: Navigate(Qt::Key_F1); break;
+        default: break;
+        }
+        update();
+        return;
+    }
+    if (mode == Mode::Album && (key == Qt::Key_Enter || key == Qt::Key_Return)) {
+        if (grid_sel < shots.size()) mode = Mode::Viewer;
+        update();
+        return;
+    }
+    if ((mode == Mode::Album && key == Qt::Key_Menu) || key == Qt::Key_F1) {
+        if (grid_sel >= shots.size()) return;
+        const Shot shot = shots[grid_sel];
+        QMenu menu(this);
+        menu.addAction(tr("Delete"), this, [this, shot] {
+            if (QMessageBox::question(this, tr("Swatch Hub 2"), tr("Delete this screenshot?")) ==
+                QMessageBox::Yes) {
+                QFile::remove(shot.path);
+                thumbs.remove(shot.path);
+                LoadAlbum();
+                grid_sel = std::clamp(grid_sel, 0, std::max(0, int(shots.size()) - 1));
+                if (shots.isEmpty() && mode == Mode::Viewer) mode = Mode::Album;
+                update();
+            }
+        });
+        menu.addAction(tr("Show in folder"), this, [this] {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(album_folder));
+        });
+        menu.exec(mapToGlobal(QPoint(width() / 2 - 100, height() / 2)));
+        return;
+    }
     if (mode != Mode::Home) {
         switch (key) {
         case Qt::Key_Left: MoveGrid(-1, 0); break;
@@ -473,6 +604,8 @@ void Home::Navigate(Qt::Key key) {
             if (mode == Mode::Settings) {
                 if (grid_sel == UpdateCard) {
                     if (actions.check_updates) actions.check_updates();
+                } else if (grid_sel == DownloadsCard) {
+                    if (actions.choose_downloads_folder) actions.choose_downloads_folder();
                 } else if (actions.settings_category) actions.settings_category(grid_sel);
                 else if (actions.settings) actions.settings();
             } else if (grid_sel < games.size()) {
@@ -488,7 +621,7 @@ void Home::Navigate(Qt::Key key) {
                             .arg(running.title, g.title));
                     if (answer != QMessageBox::Yes) return;
                 }
-                if (actions.start) actions.start(g);
+                PickUserThenStart(g);
             }
             break;
         case Qt::Key_Menu:
@@ -534,6 +667,33 @@ void Home::keyPressEvent(QKeyEvent* event) {
 
 void Home::mousePressEvent(QMouseEvent* event) {
     const QPointF p = event->position();
+    if (mode == Mode::Users) {
+        for (int i = 0; i <= users.size(); ++i) {
+            if (UserCardRect(i).contains(p)) {
+                user_pick = i;
+                Navigate(Qt::Key_Enter);
+                return;
+            }
+        }
+        if (p.y() < height() * 0.45) Navigate(Qt::Key_Escape);
+        return;
+    }
+    if (mode == Mode::Viewer) {
+        if (p.x() < width() * 0.2) Navigate(Qt::Key_Left);
+        else if (p.x() > width() * 0.8) Navigate(Qt::Key_Right);
+        else Navigate(Qt::Key_Escape);
+        return;
+    }
+    if (mode == Mode::Home) {
+        for (int i = 0; i <= users.size(); ++i) {
+            if (AvatarRect(i).contains(p) && (i < users.size() || zone == Zone::Avatar)) {
+                zone = Zone::Avatar;
+                avatar_sel = i;
+                Activate();
+                return;
+            }
+        }
+    }
     if (mode != Mode::Home) {
         if (const int g = HitGrid(p); g >= 0) {
             if (g == grid_sel && event->button() == Qt::LeftButton) {
@@ -654,8 +814,13 @@ void Home::paintEvent(QPaintEvent*) {
     p.setRenderHint(QPainter::Antialiasing);
     p.setRenderHint(QPainter::SmoothPixmapTransform);
     PaintBackground(p);
+    if (mode == Mode::Viewer) {
+        PaintViewer(p);
+        PaintBottomBar(p);
+        return;
+    }
     PaintTopBar(p);
-    if (mode != Mode::Home) {
+    if (mode == Mode::Library || mode == Mode::Settings || mode == Mode::Album) {
         PaintGrid(p);
         PaintBottomBar(p);
         return;
@@ -684,12 +849,19 @@ void Home::paintEvent(QPaintEvent*) {
     }
     PaintDock(p);
     PaintBottomBar(p);
+    if (mode == Mode::Users) {
+        PaintUsers(p);
+    }
 }
 
 void Home::PaintBackground(QPainter& p) {
     const QRectF all = rect();
     if (overlay) {
-        // See-through: the paused game stays visible, dimmed
+        // The paused game's last frame, then dimmed so Home stays readable
+        if (!backdrop.isNull()) {
+            const QSize fit = backdrop.size().scaled(size(), Qt::KeepAspectRatioByExpanding);
+            p.drawImage(QRectF((width() - fit.width()) / 2.0, (height() - fit.height()) / 2.0, fit.width(), fit.height()), backdrop);
+        }
         QLinearGradient g(0, 0, 0, height());
         g.setColorAt(0, QColor(8, 10, 14, 190));
         g.setColorAt(0.32, QColor(8, 10, 14, 100));
@@ -724,6 +896,44 @@ void Home::PaintBackground(QPainter& p) {
 
 void Home::PaintTopBar(QPainter& p) {
     const qreal u = Unit();
+    if (!users.isEmpty()) {
+        const int count = int(users.size()) + (zone == Zone::Avatar ? 1 : 0);
+        for (int i = 0; i < count; ++i) {
+            const QRectF a = AvatarRect(i);
+            const bool focused = zone == Zone::Avatar && avatar_sel == i;
+            if (i < users.size()) {
+                QPainterPath circle;
+                circle.addEllipse(a);
+                p.save();
+                p.setClipPath(circle);
+                p.fillRect(a, Hue(users[i].name));
+                if (!users[i].icon.isNull()) p.drawPixmap(a.toRect(), users[i].icon);
+                p.restore();
+                p.setBrush(Qt::NoBrush);
+                p.setPen(QPen(QColor(255, 255, 255, 220), 3 * u));
+                p.drawEllipse(a);
+                if (users[i].index == current_user) {
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(Accent);
+                    p.drawEllipse(QPointF(a.right() - 6 * u, a.top() + 6 * u), 6 * u, 6 * u);
+                }
+            } else {
+                p.setPen(QPen(Text, 3 * u));
+                p.setBrush(QColor(255, 255, 255, 30));
+                p.drawEllipse(a);
+                p.drawLine(QPointF(a.center().x(), a.top() + a.height() * 0.3), QPointF(a.center().x(), a.bottom() - a.height() * 0.3));
+                p.drawLine(QPointF(a.left() + a.width() * 0.3, a.center().y()), QPointF(a.right() - a.width() * 0.3, a.center().y()));
+            }
+            if (focused) {
+                p.setBrush(Qt::NoBrush);
+                p.setPen(QPen(Accent, 4.5 * u));
+                p.drawEllipse(a.adjusted(-6 * u, -6 * u, 6 * u, 6 * u));
+                p.setFont(Font(20 * u));
+                p.setPen(Accent);
+                p.drawText(QPointF(a.left(), a.bottom() + 34 * u), i < users.size() ? users[i].name : tr("Add User"));
+            }
+        }
+    } else {
     // Profile bubble
     const QRectF av(36 * u, 36 * u, 72 * u, 72 * u);
     QLinearGradient ag(av.topLeft(), av.bottomRight());
@@ -740,6 +950,7 @@ void Home::PaintTopBar(QPainter& p) {
     p.setPen(Qt::white);
     p.setFont(Font(32 * u, QFont::Bold));
     p.drawText(av, Qt::AlignCenter, user_name.left(1).toUpper());
+    }
 
     // Right side: [Game paused] clock wifi [battery]
     qreal x = width() - 64 * u;
@@ -842,6 +1053,22 @@ void Home::PaintTile(QPainter& p, int index, const QRectF& r, bool selected) {
         p.drawText(r.adjusted(0, 0, 0, -26 * u), Qt::AlignHCenter | Qt::AlignBottom, tr("All Software"));
         break;
     }
+    case Kind::Installing: {
+        p.fillRect(r, Panel);
+        p.setPen(Text);
+        p.setFont(Font(26 * u, QFont::Bold));
+        p.drawText(r.adjusted(24 * u, 24 * u, -24 * u, -90 * u), Qt::AlignLeft | Qt::AlignBottom | Qt::TextWordWrap, it.game.title);
+        const QRectF bar(r.left() + 24 * u, r.bottom() - 56 * u, r.width() - 48 * u, 10 * u);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(255, 255, 255, 50));
+        p.drawRoundedRect(bar, 5 * u, 5 * u);
+        p.setBrush(Accent);
+        p.drawRoundedRect(QRectF(bar.left(), bar.top(), bar.width() * std::clamp(it.percent, 0, 100) / 100.0, bar.height()), 5 * u, 5 * u);
+        p.setPen(TextDim);
+        p.setFont(Font(19 * u, QFont::Normal));
+        p.drawText(QPointF(bar.left(), bar.bottom() + 28 * u), tr("Downloading... %1%").arg(it.percent));
+        break;
+    }
     case Kind::Empty:
         p.fillRect(r, Panel);
         p.setPen(Text);
@@ -932,6 +1159,14 @@ void Home::PaintBottomBar(QPainter& p) {
     QString start = tr("Start");
     if (mode == Mode::Settings) {
         start = tr("Open");
+    } else if (mode == Mode::Users) {
+        start = tr("OK");
+    } else if (mode == Mode::Album) {
+        start = tr("View");
+    } else if (mode == Mode::Viewer) {
+        start = QString();
+    } else if (zone == Zone::Avatar) {
+        start = avatar_sel < users.size() ? tr("Options") : tr("Add User");
     } else if (mode == Mode::Library) {
         start = tr("Start");
     } else if (zone == Zone::Row && !items.isEmpty()) {
@@ -959,12 +1194,169 @@ void Home::PaintBottomBar(QPainter& p) {
         p.setFont(Font(28 * u, QFont::Normal));
         x -= 44 * u;
     };
-    hint(QStringLiteral("A"), start);
+    if (!start.isEmpty()) {
+        hint(QStringLiteral("A"), start);
+    }
     if (mode == Mode::Home) {
         hint(QStringLiteral("+"), tr("Options"));
     } else {
+        if (mode == Mode::Album || mode == Mode::Viewer) {
+            hint(QStringLiteral("+"), tr("Options"));
+        }
         hint(QStringLiteral("B"), tr("Back"));
     }
+}
+
+// ---------- Users, Album ----------
+
+QRectF Home::AvatarRect(int index) const {
+    const qreal u = Unit();
+    return QRectF(36 * u + index * 86 * u, 36 * u, 72 * u, 72 * u);
+}
+
+QRectF Home::UserCardRect(int index) const {
+    const qreal u = Unit();
+    const int count = int(users.size()) + 1;
+    const qreal w = 170 * u, gap = 16 * u;
+    const qreal total = count * w + (count - 1) * gap;
+    const qreal top = height() * 0.5 + 60 * u;
+    return QRectF((width() - total) / 2 + index * (w + gap), top, w, 220 * u);
+}
+
+void Home::PickUserThenStart(const GameEntry& game) {
+    if (users.size() > 1) {
+        pending_start = game;
+        has_pending = true;
+        user_pick = 0;
+        for (int i = 0; i < users.size(); ++i) {
+            if (users[i].index == current_user) user_pick = i;
+        }
+        mode = Mode::Users;
+        update();
+        return;
+    }
+    if (users.size() == 1 && actions.set_user) {
+        actions.set_user(users[0].index);
+    }
+    if (actions.start) {
+        actions.start(game);
+    }
+}
+
+void Home::UserMenu(int user) {
+    if (user < 0 || user >= users.size()) return;
+    const UserEntry u = users[user];
+    QMenu menu(this);
+    menu.addAction(tr("Play as %1").arg(u.name), this, [this, u] {
+        current_user = u.index;
+        if (actions.set_user) actions.set_user(u.index);
+        update();
+    });
+    if (actions.change_user_picture) {
+        menu.addAction(tr("Edit profile"), this, [this, u] { actions.change_user_picture(u.index); });
+    }
+    if (actions.add_user) {
+        menu.addAction(tr("Add user"), this, [this] { actions.add_user(); });
+    }
+    if (actions.settings_category) {
+        menu.addAction(tr("Manage users"), this, [this] { actions.settings_category(5); });
+    }
+    const QRectF a = AvatarRect(user);
+    menu.exec(mapToGlobal(QPoint(int(a.left()), int(a.bottom() + 40))));
+}
+
+void Home::PaintUsers(QPainter& p) {
+    const qreal u = Unit();
+    p.fillRect(rect(), QColor(8, 10, 14, 150));
+    const QRectF sheet(0, height() * 0.5 - 40 * u, width(), height() * 0.5 + 40 * u);
+    p.fillRect(sheet, QColor(240, 240, 240));
+    p.setPen(QColor(40, 40, 40));
+    p.setFont(Font(30 * u, QFont::Normal));
+    p.drawText(QPointF(70 * u, sheet.top() + 70 * u), tr("Select a user."));
+    p.setPen(QPen(QColor(40, 40, 40), 1.5 * u));
+    p.drawLine(QPointF(30 * u, sheet.top() + 110 * u), QPointF(width() - 30 * u, sheet.top() + 110 * u));
+    for (int i = 0; i <= users.size(); ++i) {
+        const QRectF r = UserCardRect(i);
+        if (i < users.size()) {
+            const QRectF pic(r.left(), r.top(), r.width(), r.width());
+            p.fillRect(pic, Hue(users[i].name));
+            if (!users[i].icon.isNull()) p.drawPixmap(pic.toRect(), users[i].icon);
+            p.fillRect(QRectF(r.left(), pic.bottom(), r.width(), r.height() - r.width()), Qt::white);
+            p.setPen(QColor(40, 40, 40));
+            p.setFont(Font(22 * u, QFont::Normal));
+            p.drawText(QRectF(r.left(), pic.bottom(), r.width(), r.height() - r.width()), Qt::AlignCenter, users[i].name);
+        } else {
+            const QRectF c(r.center().x() - 32 * u, r.top() + 60 * u, 64 * u, 64 * u);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(QColor(110, 110, 110), 2.5 * u));
+            p.drawEllipse(c);
+            p.drawLine(QPointF(c.center().x(), c.top() + 18 * u), QPointF(c.center().x(), c.bottom() - 18 * u));
+            p.drawLine(QPointF(c.left() + 18 * u, c.center().y()), QPointF(c.right() - 18 * u, c.center().y()));
+        }
+        if (i == user_pick) {
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(Accent, 6 * u));
+            p.drawRect(r.adjusted(-4 * u, -4 * u, 4 * u, 4 * u));
+        }
+    }
+}
+
+void Home::LoadAlbum() {
+    shots.clear();
+    QDirIterator it(album_folder, {QStringLiteral("*.png"), QStringLiteral("*.jpg"), QStringLiteral("*.jpeg")}, QDir::Files);
+    while (it.hasNext()) {
+        const QFileInfo info(it.next());
+        Shot s;
+        s.path = info.absoluteFilePath();
+        s.when = info.lastModified();
+        // Captures are named <16-digit program id>_<date>.png
+        bool ok = false;
+        const quint64 id = info.fileName().left(16).toULongLong(&ok, 16);
+        s.program_id = ok ? id : 0;
+        shots.push_back(s);
+    }
+    std::sort(shots.begin(), shots.end(), [](const Shot& a, const Shot& b) { return a.when > b.when; });
+    grid_sel = 0;
+    grid_scroll = 0;
+}
+
+QPixmap Home::Thumb(int index) {
+    if (index < 0 || index >= shots.size()) return {};
+    const QString& path = shots[index].path;
+    if (const auto found = thumbs.constFind(path); found != thumbs.constEnd()) return *found;
+    QImageReader reader(path);
+    const QSize full = reader.size();
+    if (full.isValid()) reader.setScaledSize(full.scaled(480, 270, Qt::KeepAspectRatioByExpanding));
+    const QPixmap pm = QPixmap::fromImage(reader.read());
+    thumbs.insert(path, pm);
+    return pm;
+}
+
+QString Home::GameTitleFor(quint64 program_id) const {
+    for (const auto& g : games) {
+        if (g.program_id == program_id) return g.title;
+    }
+    return {};
+}
+
+void Home::PaintViewer(QPainter& p) {
+    const qreal u = Unit();
+    p.fillRect(rect(), QColor(6, 7, 9));
+    if (grid_sel < 0 || grid_sel >= shots.size()) return;
+    const Shot& s = shots[grid_sel];
+    const QImage img(s.path);
+    if (!img.isNull()) {
+        const QRectF area(40 * u, 40 * u, width() - 80 * u, 900 * u);
+        const QSize fit = img.size().scaled(area.size().toSize(), Qt::KeepAspectRatio);
+        p.drawImage(QRectF(area.center().x() - fit.width() / 2.0, area.center().y() - fit.height() / 2.0, fit.width(), fit.height()), img);
+    }
+    p.setPen(Text);
+    p.setFont(Font(24 * u));
+    const QString title = GameTitleFor(s.program_id);
+    p.drawText(QPointF(60 * u, 1040 * u), (title.isEmpty() ? QString() : title + QStringLiteral("   ")) +
+                                             QLocale::system().toString(s.when, QLocale::ShortFormat));
+    p.setPen(TextDim);
+    p.drawText(QRectF(0, 1015 * u, width(), 40 * u), Qt::AlignCenter, QStringLiteral("%1 / %2").arg(grid_sel + 1).arg(shots.size()));
 }
 
 // ---------- All Software and Settings grids ----------
@@ -983,7 +1375,12 @@ void Home::SetMode(Mode m) {
 }
 
 int Home::GridCount() const {
-    return mode == Mode::Settings ? CardCount : int(games.size());
+    switch (mode) {
+    case Mode::Settings: return CardCount;
+    case Mode::Library: return int(games.size());
+    case Mode::Album: return int(shots.size());
+    default: return 0;
+    }
 }
 
 int Home::GridColumns() const {
@@ -991,16 +1388,20 @@ int Home::GridColumns() const {
     if (mode == Mode::Settings) {
         return std::clamp(int((width() - 140 * u + 36 * u) / (380 * u + 36 * u)), 1, 4);
     }
+    if (mode == Mode::Album) {
+        return std::max(1, int((width() - 180 * u + 26 * u) / (300 * u + 26 * u)));
+    }
     return std::max(1, int((width() - 180 * u + 36 * u) / (230 * u + 36 * u)));
 }
 
 QRectF Home::GridRect(int index) const {
     const qreal u = Unit();
     const int cols = GridColumns();
-    const qreal gap = 36 * u;
-    const qreal w = mode == Mode::Settings ? 380 * u : 230 * u;
-    const qreal h = mode == Mode::Settings ? 196 * u : 230 * u;
-    const qreal cell_h = mode == Mode::Settings ? h + 30 * u : h + 74 * u;
+    const bool album = mode == Mode::Album;
+    const qreal gap = album ? 26 * u : 36 * u;
+    const qreal w = mode == Mode::Settings ? 380 * u : album ? 300 * u : 230 * u;
+    const qreal h = mode == Mode::Settings ? 196 * u : album ? 169 * u : 230 * u;
+    const qreal cell_h = mode == Mode::Settings ? h + 30 * u : album ? h + 26 * u : h + 74 * u;
     const qreal total = cols * w + (cols - 1) * gap;
     const qreal left = (width() - total) / 2;
     const qreal top = mode == Mode::Settings ? 250 * u : 230 * u;
@@ -1041,7 +1442,14 @@ void Home::PaintGrid(QPainter& p) {
     const qreal u = Unit();
     p.setPen(Text);
     p.setFont(Font(44 * u, QFont::Bold));
-    p.drawText(QPointF(90 * u, 170 * u), mode == Mode::Settings ? tr("Settings") : tr("All Software"));
+    p.drawText(QPointF(90 * u, 170 * u), mode == Mode::Settings ? tr("Settings")
+                                         : mode == Mode::Album  ? tr("Album")
+                                                                : tr("All Software"));
+    if (mode == Mode::Album) {
+        p.setPen(TextDim);
+        p.setFont(Font(22 * u, QFont::Normal));
+        p.drawText(QPointF(92 * u, 205 * u), tr("Newest First  |  All (%1)").arg(shots.size()));
+    }
     if (mode == Mode::Library) {
         p.setPen(TextDim);
         p.setFont(Font(22 * u, QFont::Normal));
@@ -1059,7 +1467,19 @@ void Home::PaintGrid(QPainter& p) {
         p.setPen(Qt::NoPen);
         p.setBrush(QColor(0, 0, 0, 70));
         p.drawRoundedRect(r.translated(0, 6 * u), radius, radius);
-        if (mode == Mode::Settings) {
+        if (mode == Mode::Album) {
+            QPainterPath clip;
+            clip.addRoundedRect(r, 10 * u, 10 * u);
+            p.save();
+            p.setClipPath(clip, Qt::IntersectClip);
+            p.fillRect(r, Panel);
+            const QPixmap t = Thumb(i);
+            if (!t.isNull()) {
+                const QSize fit = t.size().scaled(r.size().toSize(), Qt::KeepAspectRatioByExpanding);
+                p.drawPixmap(QRectF(r.center().x() - fit.width() / 2.0, r.center().y() - fit.height() / 2.0, fit.width(), fit.height()), t, t.rect());
+            }
+            p.restore();
+        } else if (mode == Mode::Settings) {
             const SettingsCard& c = Cards[i];
             p.setBrush(QColor(44, 47, 54, overlay ? 230 : 255));
             p.drawRoundedRect(r, radius, radius);
@@ -1113,6 +1533,11 @@ void Home::PaintGrid(QPainter& p) {
         }
     }
     p.restore();
+    if (mode == Mode::Album && shots.isEmpty()) {
+        p.setPen(TextDim);
+        p.setFont(Font(26 * u, QFont::Normal));
+        p.drawText(QRectF(0, 400 * u, width(), 100 * u), Qt::AlignCenter, tr("No screenshots yet. Press the Capture button during a game."));
+    }
     if (mode == Mode::Library && games.isEmpty()) {
         p.setPen(TextDim);
         p.setFont(Font(26 * u, QFont::Normal));
@@ -1160,6 +1585,15 @@ void Home::PaintIcon(QPainter& p, const QString& name, const QRectF& r, const QC
         p.drawPolyline(QPolygonF({QPointF(r.right() - c, r.top()), r.topRight(), QPointF(r.right(), r.top() + c)}));
         p.drawPolyline(QPolygonF({QPointF(r.right(), r.bottom() - c), r.bottomRight(), QPointF(r.right() - c, r.bottom())}));
         p.drawPolyline(QPolygonF({QPointF(r.left() + c, r.bottom()), r.bottomLeft(), QPointF(r.left(), r.bottom() - c)}));
+    } else if (name == QStringLiteral("compass")) {
+        p.drawEllipse(r);
+        QPainterPath needle;
+        needle.moveTo(r.center().x() + w * 0.2, r.center().y() - w * 0.2);
+        needle.lineTo(r.center().x() + w * 0.06, r.center().y() + w * 0.06);
+        needle.lineTo(r.center().x() - w * 0.2, r.center().y() + w * 0.2);
+        needle.lineTo(r.center().x() - w * 0.06, r.center().y() - w * 0.06);
+        needle.closeSubpath();
+        p.drawPath(needle);
     } else if (name == QStringLiteral("download")) {
         p.drawLine(QPointF(r.center().x(), r.top()), QPointF(r.center().x(), r.top() + w * 0.62));
         p.drawPolyline(QPolygonF({QPointF(r.center().x() - w * 0.24, r.top() + w * 0.4), QPointF(r.center().x(), r.top() + w * 0.64), QPointF(r.center().x() + w * 0.24, r.top() + w * 0.4)}));

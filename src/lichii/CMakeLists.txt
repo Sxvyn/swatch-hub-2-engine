@@ -544,6 +544,16 @@ if (LICHII_USE_QT_MULTIMEDIA)
     target_compile_definitions(lichii PRIVATE LICHII_USE_QT_MULTIMEDIA)
 endif ()
 
+# Swatch Hub 2's web browser (Home > Web) needs Qt WebEngine; without it, Web opens the
+# system browser instead.
+find_package(Qt6 QUIET COMPONENTS WebEngineCore WebEngineWidgets)
+if (TARGET Qt6::WebEngineWidgets)
+    target_sources(lichii PRIVATE swatch/swatch_browser.h swatch/swatch_browser.cpp)
+    target_link_libraries(lichii PRIVATE Qt6::WebEngineCore Qt6::WebEngineWidgets)
+    target_compile_definitions(lichii PRIVATE SWATCH_HAS_WEBENGINE)
+    message(STATUS "Swatch Hub 2: web browser enabled (Qt WebEngine found)")
+endif()
+
 if (LICHII_USE_QT_WEB_ENGINE)
     target_link_libraries(lichii PRIVATE Qt6::WebEngineCore Qt6::WebEngineWidgets)
     target_compile_definitions(lichii PRIVATE LICHII_USE_QT_WEB_ENGINE)

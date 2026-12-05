@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <utility>
 
@@ -117,6 +118,10 @@ public:
     bool IsLoadingComplete() const;
 
     void CaptureScreenshot(const QString& screenshot_path);
+
+    /// Swatch Hub 2: grabs the next frame the game draws, at a small size, and hands it to `done`
+    /// on the GUI thread. `done` gets a null image if a screenshot is already being taken.
+    void GrabFrame(std::function<void(QImage)> done);
 
     /**
      * Instructs the window to re-launch the application using the specified program_index.

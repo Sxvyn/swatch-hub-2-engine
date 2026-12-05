@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <memory>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -32,6 +33,7 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
+#include <QPointer>
 #include <QLayout>
 #include <QList>
 #include <QMessageBox>
@@ -866,6 +868,39 @@ void GRenderWindow::CaptureScreenshot(const QString& screenshot_path) {
             } else {
                 LOG_ERROR(Frontend, "Failed to save screenshot to \"{}\"", std_screenshot_path);
             }
+        },
+        layout);
+}
+
+void GRenderWindow::GrabFrame(std::function<void(QImage)> done) {
+    auto& renderer = QtCommon::system->Renderer();
+    if (renderer.IsScreenshotPending()) {
+        done(QImage());
+        return;
+    }
+    // Home only needs a backdrop: 960 wide (or the window's width if smaller), game's aspect
+    const int win_w = std::max(this->width(), 1);
+    const int win_h = std::max(this->height(), 1);
+    const u32 grab_w = static_cast<u32>(std::clamp(win_w, 320, 960));
+    const u32 grab_h = std::max<u32>(
+        180, static_cast<u32>(static_cast<qint64>(grab_w) * win_h / win_w));
+    const Layout::FramebufferLayout layout = Layout::DefaultFrameLayout(grab_w, grab_h);
+    auto image = std::make_shared<QImage>(QSize(layout.width, layout.height), QImage::Format_RGB32);
+    image->fill(Qt::black);
+    QPointer<GRenderWindow> self{this};
+    renderer.RequestScreenshot(
+        image->bits(),
+        [self, image, done = std::move(done)](bool invert_y) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+            QImage frame = image->flipped(invert_y ? Qt::Vertical : (Qt::Orientations)0);
+#else
+            QImage frame = image->mirrored(false, invert_y);
+#endif
+            if (!self) {
+                return;
+            }
+            QMetaObject::invokeMethod(
+                self.data(), [done, frame] { done(frame); }, Qt::QueuedConnection);
         },
         layout);
 }

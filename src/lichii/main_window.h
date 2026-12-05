@@ -61,6 +61,7 @@ namespace HubBridge {
 class Server;
 }
 namespace SwatchHub {
+class Downloads;
 class Home;
 class PadInput;
 struct GameEntry;
@@ -710,6 +711,21 @@ private:
     void SwatchResume();
     bool SwatchStopGame();
     void SwatchStartGame(const QString& path, const QString& title);
+    // Users, the Capture button, the web browser and its downloads
+    SwatchHub::Downloads* swatch_downloads = nullptr;
+    QPointer<QWidget> swatch_browser;
+    bool swatch_user_picked = false; // Home already chose the user for the next boot
+    qint64 swatch_last_capture = 0;
+    int swatch_grab_token = 0;
+    void SwatchRefreshUsers();
+    void SwatchAddUser(bool overlay);
+    void SwatchEditUser(int index, bool overlay);
+    void SwatchOverlayDialog(QDialog* dialog, bool overlay);
+    void SwatchCapture();
+    void SwatchOpenWeb(bool overlay);
+    QString SwatchDownloadsFolder(bool ask);
+    bool SwatchChooseDownloadsFolder();
+    void SwatchDownloadFinished(const QString& path);
     // The "Close Lichii?" card while it is shown (ConfirmClose)
     QPointer<QDialog> close_confirmation;
     // The path to the game currently running

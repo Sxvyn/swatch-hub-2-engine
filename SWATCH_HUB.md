@@ -27,6 +27,20 @@ Home screen that runs your games itself. It is built on [Lichii](https://github.
   by `SwatchHub2-updater.exe`, then Swatch Hub 2 restarts. Settings, keys and games are kept.
 - **Builds**: `.github/workflows/release-binaries.yml` builds the Windows binary (profile-guided) on
   every push to `swatch-hub-2` and publishes it as a release, which is what the updater picks up.
+- **Paused game behind Home**: pressing Home grabs the game's current frame first
+  (`GRenderWindow::GrabFrame`), then pauses, so the overlay shows the frozen game dimmed behind it.
+- **Users**: the avatars at the top left are the console's users. Pick one to play with their own
+  saves, **+** adds a user (name and picture), and Options on an avatar edits it. With more than one
+  user, starting a game asks "Select a user." first. Removing a user (and their saves) stays in
+  Settings > System.
+- **Album**: the Album button shows your screenshots, newest first; open one full screen, delete it
+  or show it in its folder.
+- **Capture button**: the Capture button on a Pro Controller or Joy-Con (player 1 or handheld) saves
+  a screenshot to the Album and shows "Captured".
+- **Web**: the Web button opens a built-in browser on Google (needs Qt WebEngine at build time;
+  otherwise it opens your normal browser). Downloads go to the folder set in **Settings > Downloads**
+  (asked the first time), and show on Home as a tile with a progress bar while they run. Game files
+  downloaded there are added to the library.
 - **Hub bridge** (`src/lichii/hub/`): optional pipe for an external launcher, kept for compatibility.
 
 ## Your files

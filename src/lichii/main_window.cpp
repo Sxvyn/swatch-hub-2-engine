@@ -46,6 +46,11 @@
 #include "bootmanager.h"
 #include "lichii/bug_report_dialog.h"
 #include "lichii/hub/hub_bridge.h"
+#include "lichii/configuration/system/new_user_dialog.h"
+#ifdef SWATCH_HAS_WEBENGINE
+#include <QWebEngineProfile>
+#include "lichii/swatch/swatch_browser.h"
+#endif
 #include "lichii/swatch/swatch_glue.h"
 #include "lichii/swatch/swatch_home.h"
 #include "lichii/swatch/swatch_rebrand.h"
@@ -137,6 +142,7 @@
 #include <QPointer>
 #include <QProgressDialog>
 #include <QScreen>
+#include <QStandardPaths>
 #include <QSet>
 #include <QShortcut>
 #include <QSignalBlocker>
@@ -2288,7 +2294,7 @@ void MainWindow::ConnectMenuEvents() {
 
     connect_menu(ui->action_Desktop, &MainWindow::OnCreateHomeMenuDesktopShortcut);
     connect_menu(ui->action_Application_Menu, &MainWindow::OnCreateHomeMenuApplicationMenuShortcut);
-    connect_menu(ui->action_Capture_Screenshot, &MainWindow::OnCaptureScreenshot);
+    connect_menu(ui->action_Capture_Screenshot, &MainWindow::SwatchCapture);
     connect_menu(ui->action_Report_Bug, &MainWindow::OnReportBug);
 
     // TAS
@@ -2973,7 +2979,9 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
             params.preselected_user_parameters.clear();
         }
     }
-    if (UISettings::values.select_user_on_boot && !user_flag_cmd_line &&
+    // Swatch Hub 2's Home asks "Select a user." itself before it starts a game
+    const bool home_picked_user = std::exchange(swatch_user_picked, false);
+    if (UISettings::values.select_user_on_boot && !user_flag_cmd_line && !home_picked_user &&
         params.preselected_user_parameters.empty()) {
         const Core::Frontend::ProfileSelectParameters parameters{
             .mode = Service::AM::Frontend::UiMode::UserSelector,
@@ -8274,10 +8282,28 @@ void MainWindow::SetupSwatchHome(bool launching_content) {
     const QString user = qEnvironmentVariable("USERNAME", qEnvironmentVariable("USER"));
     swatch_home->SetUserName(user);
     swatch_overlay->SetUserName(user);
+    const QString shots = QString::fromStdString(
+        Common::FS::GetEdenPathString(Common::FS::EdenPath::ScreenshotsDir));
+    QDir().mkpath(shots);
+    swatch_home->SetAlbumFolder(shots);
+    swatch_overlay->SetAlbumFolder(shots);
+    SwatchRefreshUsers();
     connect(game_list, &GameList::PopulatingCompleted, this, [this] { SwatchRefreshGames(); });
+
+#ifdef SWATCH_HAS_WEBENGINE
+    swatch_downloads = new SwatchHub::Downloads(this);
+    swatch_downloads->folder = [this] { return SwatchDownloadsFolder(true); };
+    swatch_downloads->on_change = [this](const QVector<SwatchHub::InstallEntry>& list) {
+        swatch_home->SetInstalls(list);
+        swatch_overlay->SetInstalls(list);
+    };
+    swatch_downloads->on_finished = [this](const QString& path) { SwatchDownloadFinished(path); };
+    swatch_downloads->Attach(QWebEngineProfile::defaultProfile());
+#endif
 
     swatch_pad = new SwatchHub::PadInput(QtCommon::system->HIDCore(), this);
     swatch_pad->on_home = [this] { SwatchHomePressed(); };
+    swatch_pad->on_capture = [this] { SwatchCapture(); };
     swatch_pad->on_nav = [this](Qt::Key key) {
         if (swatch_overlay->isVisible()) {
             swatch_overlay->Navigate(key);
@@ -8302,8 +8328,22 @@ SwatchHub::HomeActions MainWindow::SwatchActions(bool overlay) {
         QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdString(
             Common::FS::GetEdenPathString(Common::FS::EdenPath::ScreenshotsDir))));
     };
-    a.controllers = [this] { OnConfigure(); };
-    a.settings = [this] { OnConfigure(); };
+    a.controllers = [this] { OnConfigure(); SwatchRefreshUsers(); };
+    a.settings = [this] { OnConfigure(); SwatchRefreshUsers(); };
+    a.set_user = [this](int index) {
+        auto& manager = QtCommon::system->GetProfileManager();
+        if (index < 0 || static_cast<std::size_t>(index) >= manager.GetUserCount()) {
+            return;
+        }
+        Settings::values.current_user = index;
+        swatch_user_picked = true;
+        OnSaveConfig();
+        SwatchRefreshUsers();
+    };
+    a.add_user = [this, overlay] { SwatchAddUser(overlay); };
+    a.change_user_picture = [this, overlay](int index) { SwatchEditUser(index, overlay); };
+    a.web = [this, overlay] { SwatchOpenWeb(overlay); };
+    a.choose_downloads_folder = [this] { SwatchChooseDownloadsFolder(); };
     a.fullscreen = [this, overlay] {
         if (overlay || emulation_running) {
             ui->action_Fullscreen->trigger();
@@ -8322,6 +8362,7 @@ SwatchHub::HomeActions MainWindow::SwatchActions(bool overlay) {
         }
         swatch_settings_category = category;
         OnConfigure();
+        SwatchRefreshUsers();
         if (was_open && emulation_running && render_window->isVisible()) {
             swatch_overlay->ShowOverlay(render_window);
         }
@@ -8369,6 +8410,7 @@ void MainWindow::SwatchShowHome() {
         return;
     }
     game_list->SetControllerEnabled(false);
+    SwatchRefreshUsers();
     swatch_home->ShowEmbedded(swatch_container);
 }
 
@@ -8392,12 +8434,44 @@ void MainWindow::SwatchHomePressed() {
         ingame_menu->hide();
     }
     // Pause the game while Home is open, so the controller only drives the menu
-    swatch_paused_game = QtCommon::emu_thread && QtCommon::emu_thread->IsRunning();
-    if (swatch_paused_game) {
-        OnPauseGame();
+    const bool running = QtCommon::emu_thread && QtCommon::emu_thread->IsRunning();
+    const int token = ++swatch_grab_token;
+    const auto open = [this, token](const QImage& frame) {
+        if (token != swatch_grab_token || swatch_overlay->isVisible() || !emulation_running) {
+            if (!frame.isNull() && swatch_overlay->isVisible()) {
+                swatch_overlay->SetBackdrop(frame); // arrived late: still use it
+            }
+            return;
+        }
+        ++swatch_grab_token;
+        // Pause the game while Home is open, so the controller only drives the menu
+        swatch_paused_game = QtCommon::emu_thread && QtCommon::emu_thread->IsRunning();
+        if (swatch_paused_game) {
+            OnPauseGame();
+        }
+        swatch_overlay->SetBackdrop(frame);
+        swatch_overlay->SetRunning(SwatchCurrentGame());
+        swatch_overlay->ShowOverlay(render_window);
+    };
+    if (!running) {
+        open(QImage());
+        return;
     }
-    swatch_overlay->SetRunning(SwatchCurrentGame());
-    swatch_overlay->ShowOverlay(render_window);
+    // Take the game's next frame first, so Home shows the paused game behind it. If the frame
+    // takes too long (a loading screen that doesn't present), open without it.
+    const int grab_token = token;
+    render_window->GrabFrame([this, open, grab_token](QImage frame) {
+        if (grab_token == swatch_grab_token) {
+            open(frame);
+        } else if (!frame.isNull() && swatch_overlay->isVisible()) {
+            swatch_overlay->SetBackdrop(frame);
+        }
+    });
+    QTimer::singleShot(300, this, [this, open, token] {
+        if (token == swatch_grab_token) {
+            open(QImage());
+        }
+    });
 }
 
 void MainWindow::SwatchResume() {
@@ -8433,6 +8507,7 @@ bool MainWindow::SwatchStopGame() {
 }
 
 void MainWindow::SwatchStartGame(const QString& path, const QString& title) {
+    swatch_user_picked = true; // Home's "Select a user." already ran (or there is one user)
     if (emulation_running) {
         // Switching games from the overlay: close this one, then start the next
         swatch_overlay->hide();
@@ -8446,4 +8521,219 @@ void MainWindow::SwatchStartGame(const QString& path, const QString& title) {
     }
     swatch_home->hide();
     BootGameFromList(path, StartGameType::Normal);
+}
+
+void MainWindow::SwatchRefreshUsers() {
+    if (!swatch_home) {
+        return;
+    }
+    const auto users = SwatchHub::CollectUsers(QtCommon::system->GetProfileManager());
+    const int current = Settings::values.current_user.GetValue();
+    swatch_home->SetUsers(users, current);
+    swatch_overlay->SetUsers(users, current);
+    for (const auto& u : users) {
+        if (u.index == current) {
+            swatch_home->SetUserName(u.name);
+            swatch_overlay->SetUserName(u.name);
+        }
+    }
+}
+
+void MainWindow::SwatchOverlayDialog(QDialog* dialog, bool overlay) {
+    const bool reopen = overlay && swatch_overlay->isVisible();
+    if (reopen) {
+        swatch_overlay->hide();
+    }
+    connect(dialog, &QDialog::finished, this, [this, reopen] {
+        SwatchRefreshUsers();
+        if (reopen && emulation_running && render_window->isVisible()) {
+            swatch_overlay->ShowOverlay(render_window);
+        }
+    });
+    connect(dialog, &QDialog::finished, dialog, &QObject::deleteLater);
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
+}
+
+void MainWindow::SwatchAddUser(bool overlay) {
+    auto& manager = QtCommon::system->GetProfileManager();
+    if (!manager.CanSystemRegisterUser()) {
+        QMessageBox::information(this, tr("Add user"),
+                                 tr("There is no room for another user. Remove one in Settings > "
+                                    "System first."));
+        return;
+    }
+    auto* dialog = new NewUserDialog(this);
+    connect(dialog, &NewUserDialog::userAdded, this, [this](User user) {
+        auto& pm = QtCommon::system->GetProfileManager();
+        if (pm.CreateNewUser(user.uuid, user.username.toStdString()).IsError()) {
+            QMessageBox::warning(this, tr("Add user"), tr("The user could not be created."));
+            return;
+        }
+        pm.WriteUserSaveFile();
+        SwatchHub::SaveUserPicture(user.uuid, user.pixmap);
+        // The new user plays next, with their own saves
+        if (const auto index = pm.GetUserIndex(user.uuid)) {
+            Settings::values.current_user = static_cast<s32>(*index);
+            OnSaveConfig();
+        }
+        SwatchRefreshUsers();
+    });
+    SwatchOverlayDialog(dialog, overlay);
+}
+
+void MainWindow::SwatchEditUser(int index, bool overlay) {
+    auto& manager = QtCommon::system->GetProfileManager();
+    const auto uuid = manager.GetUser(static_cast<std::size_t>(std::max(index, 0)));
+    Service::Account::ProfileBase profile{};
+    if (!uuid || !manager.GetProfileBase(*uuid, profile)) {
+        return;
+    }
+    std::string username;
+    for (const u8 c : profile.username) {
+        if (c == 0) {
+            break;
+        }
+        username.push_back(static_cast<char>(c));
+    }
+    auto* dialog = new NewUserDialog(*uuid, username, tr("Edit profile"), this);
+    connect(dialog, &NewUserDialog::userAdded, this, [this, uuid = *uuid](User user) {
+        auto& pm = QtCommon::system->GetProfileManager();
+        Service::Account::ProfileBase base{};
+        if (!pm.GetProfileBase(uuid, base)) {
+            return;
+        }
+        const std::string name = user.username.toStdString();
+        base.username.fill(0);
+        std::copy_n(name.begin(), std::min(name.size(), base.username.size()),
+                    base.username.begin());
+        pm.SetProfileBase(uuid, base);
+        pm.WriteUserSaveFile();
+        SwatchHub::SaveUserPicture(uuid, user.pixmap);
+        SwatchRefreshUsers();
+    });
+    // Removing a user deletes their saves: that stays in Settings > System, with its warning
+    connect(dialog, &NewUserDialog::deleteRequested, this, [this, dialog, overlay] {
+        dialog->reject();
+        QTimer::singleShot(0, this, [this, overlay] {
+            if (overlay && swatch_overlay->isVisible()) {
+                swatch_overlay->hide();
+            }
+            swatch_settings_category = 5;
+            OnConfigure();
+            SwatchRefreshUsers();
+        });
+    });
+    SwatchOverlayDialog(dialog, overlay);
+}
+
+void MainWindow::SwatchCapture() {
+    // The Capture button, the Capture hotkey and the menu all land here; one press can arrive
+    // from more than one of them.
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (now - swatch_last_capture < 700) {
+        return;
+    }
+    if (!emulation_running || !QtCommon::emu_thread || !QtCommon::emu_thread->IsRunning() ||
+        (swatch_overlay && swatch_overlay->isVisible())) {
+        return;
+    }
+    swatch_last_capture = now;
+    const u64 title_id = QtCommon::system->GetApplicationProcessProgramID();
+    const auto folder =
+        QString::fromStdString(Common::FS::GetEdenPathString(Common::FS::EdenPath::ScreenshotsDir));
+    if (!QDir().mkpath(folder)) {
+        return;
+    }
+    const auto date =
+        QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd_hh-mm-ss-zzz"));
+    const QString filename = QStringLiteral("%1/%2_%3.png")
+                                 .arg(folder)
+                                 .arg(title_id, 16, 16, QLatin1Char{'0'})
+                                 .arg(date);
+    render_window->CaptureScreenshot(filename);
+    SwatchHub::ShowCapturedToast(render_window);
+}
+
+QString MainWindow::SwatchDownloadsFolder(bool ask) {
+    QSettings settings(QStringLiteral("SwatchHub2"), QStringLiteral("SwatchHub2"));
+    QString folder = settings.value(QStringLiteral("downloads_folder")).toString();
+    if ((folder.isEmpty() || !QDir(folder).exists()) && ask) {
+        QMessageBox::information(
+            this, tr("Downloads"),
+            tr("Choose the folder downloads are saved to. You can change it later in Settings > "
+               "Downloads."));
+        if (SwatchChooseDownloadsFolder()) {
+            folder = settings.value(QStringLiteral("downloads_folder")).toString();
+        }
+    }
+    return folder;
+}
+
+bool MainWindow::SwatchChooseDownloadsFolder() {
+    QSettings settings(QStringLiteral("SwatchHub2"), QStringLiteral("SwatchHub2"));
+    const QString start = settings.value(QStringLiteral("downloads_folder"),
+                                         QStandardPaths::writableLocation(
+                                             QStandardPaths::DownloadLocation))
+                              .toString();
+    const QString dir =
+        QFileDialog::getExistingDirectory(swatch_browser ? swatch_browser.data() : this,
+                                          tr("Downloads folder"), start);
+    if (dir.isEmpty()) {
+        return false;
+    }
+    settings.setValue(QStringLiteral("downloads_folder"), dir);
+    return true;
+}
+
+void MainWindow::SwatchDownloadFinished(const QString& path) {
+    // Game files that land in the downloads folder show up on Home like any other game
+    static const QStringList game_types{
+        QStringLiteral("nsp"), QStringLiteral("xci"), QStringLiteral("nca"),
+        QStringLiteral("nro"), QStringLiteral("nso"), QStringLiteral("nsz"),
+        QStringLiteral("xcz")};
+    const QFileInfo info(path);
+    if (!game_types.contains(info.suffix().toLower())) {
+        return;
+    }
+    UISettings::GameDir dir{info.absolutePath().toStdString(), false, true};
+    if (!UISettings::values.game_dirs.contains(dir)) {
+        UISettings::values.game_dirs.append(dir);
+        OnSaveConfig();
+    }
+    game_list->PopulateAsync(UISettings::values.game_dirs);
+}
+
+void MainWindow::SwatchOpenWeb(bool overlay) {
+#ifdef SWATCH_HAS_WEBENGINE
+    if (swatch_browser) {
+        swatch_browser->raise();
+        swatch_browser->activateWindow();
+        return;
+    }
+    const bool reopen = overlay && swatch_overlay->isVisible();
+    if (reopen) {
+        swatch_overlay->hide();
+    }
+    auto* browser = new SwatchHub::Browser(this);
+    swatch_browser = browser;
+    browser->on_closed = [this, reopen] {
+        if (reopen && emulation_running && render_window->isVisible()) {
+            QTimer::singleShot(0, this, [this] { swatch_overlay->ShowOverlay(render_window); });
+        }
+    };
+    browser->setGeometry(isFullScreen() ? screen()->geometry() : geometry());
+    if (isFullScreen() || (overlay && render_window->isFullScreen())) {
+        browser->showFullScreen();
+    } else if (isMaximized()) {
+        browser->showMaximized();
+    } else {
+        browser->show();
+    }
+    browser->OpenHome();
+#else
+    (void)overlay;
+    QDesktopServices::openUrl(QUrl(QStringLiteral("https://www.google.com/")));
+#endif
 }
