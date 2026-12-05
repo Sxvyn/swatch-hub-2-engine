@@ -298,6 +298,8 @@ add_executable(lichii
     ryujinx_dialog.h ryujinx_dialog.cpp
     main_window.h main_window.cpp main.ui
     hub/hub_bridge.h hub/hub_bridge.cpp
+    swatch/swatch_home.h swatch/swatch_home.cpp
+    swatch/swatch_glue.h swatch/swatch_glue.cpp
 
     configuration/system/new_user_dialog.h configuration/system/new_user_dialog.cpp configuration/system/new_user_dialog.ui
     configuration/system/profile_avatar_dialog.h configuration/system/profile_avatar_dialog.cpp
@@ -309,7 +311,7 @@ add_executable(lichii
     game/carousel.h game/carousel.cpp
 )
 
-set_target_properties(lichii PROPERTIES OUTPUT_NAME "lichii")
+set_target_properties(lichii PROPERTIES OUTPUT_NAME "SwatchHub2")
 target_compile_definitions(lichii PRIVATE
     LICHII_USE_PENDING_RELEASE_NOTES=$<BOOL:${LICHII_USE_PENDING_RELEASE_NOTES}>)
 

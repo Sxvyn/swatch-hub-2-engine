@@ -1,0 +1,897 @@
+// SPDX-FileCopyrightText: Copyright 2026 Swatch Hub 2 contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "lichii/swatch/swatch_home.h"
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+#include <QApplication>
+#include <QDateTime>
+#include <QKeyEvent>
+#include <QLinearGradient>
+#include <QLocale>
+#include <QTime>
+#include <QMenu>
+#include <QMessageBox>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QRadialGradient>
+#include <QWheelEvent>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+namespace SwatchHub {
+
+namespace {
+const QColor Accent(46, 230, 224);
+const QColor Base(29, 31, 36);
+const QColor Panel(44, 47, 54);
+const QColor DockFill(66, 72, 84, 190);
+const QColor Text(244, 246, 248);
+const QColor TextDim(174, 180, 189);
+constexpr int MaxRow = 12;
+
+QFont Font(qreal px, int weight = QFont::DemiBold) {
+    QFont f(QStringLiteral("Segoe UI"));
+    f.setPixelSize(std::max(1, qRound(px)));
+    f.setWeight(static_cast<QFont::Weight>(weight));
+    return f;
+}
+
+QColor Hue(const QString& s) {
+    uint h = 0;
+    for (const QChar c : s) {
+        h = h * 31 + c.unicode();
+    }
+    return QColor::fromHsv(int(h % 360), 150, 200);
+}
+} // namespace
+
+Home::Home(HomeActions actions_, QWidget* parent) : QWidget(parent), actions{std::move(actions_)} {
+    setFocusPolicy(Qt::StrongFocus);
+    setMouseTracking(true);
+    setAttribute(Qt::WA_OpaquePaintEvent, false);
+    user_name = QStringLiteral("Player");
+
+    dock = {
+        {tr("All Software"), QStringLiteral("grid"), QColor(255, 176, 32), [this] { if (actions.all_software) actions.all_software(); }},
+        {tr("Add Games"), QStringLiteral("plus"), QColor(61, 220, 151), [this] { if (actions.add_games) actions.add_games(); }},
+        {tr("Album"), QStringLiteral("album"), QColor(47, 155, 255), [this] { if (actions.album) actions.album(); }},
+        {tr("Controllers"), QStringLiteral("pad"), QColor(184, 192, 204), [this] { if (actions.controllers) actions.controllers(); }},
+        {tr("Settings"), QStringLiteral("gear"), QColor(201, 207, 216), [this] { if (actions.settings) actions.settings(); }},
+        {tr("Full Screen"), QStringLiteral("screen"), QColor(196, 139, 255), [this] { if (actions.fullscreen) actions.fullscreen(); }},
+        {tr("Power"), QStringLiteral("power"), QColor(201, 207, 216), [this] {
+             QMenu menu(this);
+             if (has_running) {
+                 menu.addAction(tr("Close %1").arg(running.title), this, [this] { ConfirmClose(); });
+             }
+             menu.addAction(tr("Quit Swatch Hub 2"), this, [this] { if (actions.quit) actions.quit(); });
+             const QRectF r = DockRect(int(dock.size()) - 1);
+             menu.exec(mapToGlobal(QPoint(int(r.left()), int(r.top()) - 8)));
+         }},
+    };
+
+    connect(&frame_timer, &QTimer::timeout, this, [this] { Tick(); });
+    frame_timer.setInterval(16);
+    const auto refresh_status = [this] {
+#ifdef _WIN32
+        SYSTEM_POWER_STATUS power{};
+        if (GetSystemPowerStatus(&power) && power.BatteryLifePercent <= 100 &&
+            !(power.BatteryFlag & 128)) {
+            battery_known = true;
+            battery_percent = power.BatteryLifePercent;
+            battery_charging = power.ACLineStatus == 1;
+        } else {
+            battery_known = false;
+        }
+#endif
+        update();
+    };
+    connect(&clock_timer, &QTimer::timeout, this, refresh_status);
+    clock_timer.start(10000);
+    refresh_status();
+    Rebuild();
+}
+
+Home::~Home() = default;
+
+void Home::SetGames(QVector<GameEntry> games_) {
+    games = std::move(games_);
+    std::stable_sort(games.begin(), games.end(), [](const GameEntry& a, const GameEntry& b) {
+        if (a.last_played != b.last_played) {
+            return a.last_played > b.last_played;
+        }
+        return a.title.localeAwareCompare(b.title) < 0;
+    });
+    const quint64 keep = (sel >= 0 && sel < items.size()) ? items[sel].game.program_id : 0;
+    Rebuild();
+    for (int i = 0; i < items.size(); ++i) {
+        if (keep && items[i].game.program_id == keep) {
+            sel = i;
+        }
+    }
+    Select(sel);
+}
+
+void Home::SetRunning(const GameEntry& game) {
+    running = game;
+    has_running = true;
+    Rebuild();
+    Select(0);
+}
+
+void Home::ClearRunning() {
+    has_running = false;
+    running = {};
+    Rebuild();
+    Select(std::min(sel, int(items.size()) - 1));
+}
+
+void Home::SetUserName(const QString& name) {
+    user_name = name.isEmpty() ? QStringLiteral("Player") : name;
+    update();
+}
+
+void Home::Rebuild() {
+    items.clear();
+    if (has_running) {
+        items.push_back({Kind::Running, running});
+    }
+    int shown = 0;
+    for (const auto& g : std::as_const(games)) {
+        if (has_running && g.program_id == running.program_id && g.path == running.path) {
+            continue;
+        }
+        if (shown++ >= MaxRow) {
+            break;
+        }
+        items.push_back({Kind::Game, g});
+    }
+    if (games.isEmpty()) {
+        items.push_back({Kind::Empty, {}});
+    }
+    items.push_back({Kind::AllSoftware, {}});
+    sel = std::clamp(sel, 0, int(items.size()) - 1);
+    update();
+}
+
+// ---------- Showing ----------
+
+void Home::ShowOverlay(QWidget* over) {
+    overlay = true;
+    if (over_window) {
+        over_window->removeEventFilter(this);
+    }
+    over_window = over;
+    if (!isWindow()) {
+        setParent(over->window(), Qt::Tool | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
+        setAttribute(Qt::WA_TranslucentBackground);
+    }
+    over->window()->installEventFilter(this);
+    over->installEventFilter(this);
+    FollowContainer();
+    zone = Zone::Row;
+    Select(0);
+    show();
+    raise();
+    activateWindow();
+    setFocus();
+    frame_timer.start();
+}
+
+void Home::ShowEmbedded(QWidget* container_) {
+    overlay = false;
+    if (container) {
+        container->removeEventFilter(this);
+    }
+    container = container_;
+    if (parentWidget() != container) {
+        setParent(container);
+    }
+    container->installEventFilter(this);
+    FollowContainer();
+    show();
+    raise();
+    setFocus();
+    frame_timer.start();
+}
+
+void Home::FollowContainer() {
+    if (overlay && over_window) {
+        const QPoint origin = over_window->mapToGlobal(QPoint(0, 0));
+        setGeometry(QRect(origin, over_window->size()));
+    } else if (container) {
+        setGeometry(container->rect());
+    }
+    UpdateBackground();
+}
+
+bool Home::eventFilter(QObject* watched, QEvent* event) {
+    switch (event->type()) {
+    case QEvent::Move:
+    case QEvent::Resize:
+    case QEvent::WindowStateChange:
+        if (isVisible()) {
+            QTimer::singleShot(0, this, [this] { FollowContainer(); });
+        }
+        break;
+    default:
+        break;
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void Home::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    UpdateBackground();
+    scroll = TargetScroll();
+}
+
+// ---------- Layout ----------
+
+qreal Home::Unit() const {
+    return std::max<qreal>(0.2, height() / 1080.0);
+}
+
+QRectF Home::TileRect(int index, qreal scroll_) const {
+    const qreal u = Unit();
+    const qreal size = 330 * u, big = 372 * u, gap = 34 * u, pad = 70 * u, center = 478 * u;
+    qreal x = pad - scroll_;
+    for (int i = 0; i < index; ++i) {
+        x += (i == sel ? big : size) + gap;
+    }
+    const qreal s = index == sel ? big : size;
+    return QRectF(x, center - s / 2, s, s);
+}
+
+qreal Home::TargetScroll() const {
+    const qreal u = Unit();
+    const qreal pad = 70 * u;
+    const QRectF r = TileRect(sel, 0);
+    qreal target = scroll;
+    if (r.left() - target < pad) {
+        target = r.left() - pad;
+    }
+    if (r.right() - target > width() - pad) {
+        target = r.right() - (width() - pad);
+    }
+    return std::max<qreal>(0, target);
+}
+
+QRectF Home::DockRect(int index) const {
+    const qreal u = Unit();
+    const qreal d = 82 * u, gap = 26 * u;
+    const qreal total = dock.size() * d + (dock.size() - 1) * gap;
+    const qreal x = (width() - total) / 2 + index * (d + gap);
+    return QRectF(x, 808 * u - d / 2, d, d);
+}
+
+int Home::HitTile(const QPointF& p) const {
+    for (int i = 0; i < items.size(); ++i) {
+        if (TileRect(i, scroll).contains(p)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int Home::HitDock(const QPointF& p) const {
+    for (int i = 0; i < dock.size(); ++i) {
+        if (DockRect(i).adjusted(-6, -6, 6, 6).contains(p)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// ---------- Behaviour ----------
+
+void Home::Select(int index) {
+    sel = std::clamp(index, 0, std::max(0, int(items.size()) - 1));
+    UpdateBackground();
+    if (!frame_timer.isActive() && isVisible()) {
+        frame_timer.start();
+    }
+    update();
+}
+
+void Home::Move(int dx, int dy) {
+    if (zone == Zone::Row) {
+        if (dx) {
+            Select(sel + dx);
+        } else if (dy > 0) {
+            zone = Zone::Dock;
+        } else if (dy < 0) {
+            zone = Zone::Avatar;
+        }
+    } else if (zone == Zone::Dock) {
+        if (dx) {
+            dock_sel = std::clamp(dock_sel + dx, 0, int(dock.size()) - 1);
+        } else if (dy < 0) {
+            zone = Zone::Row;
+        }
+    } else if (zone == Zone::Avatar && dy > 0) {
+        zone = Zone::Row;
+    }
+    update();
+}
+
+void Home::Activate() {
+    if (zone == Zone::Dock) {
+        dock[dock_sel].act();
+        return;
+    }
+    if (zone == Zone::Avatar || items.isEmpty()) {
+        return;
+    }
+    const Item& it = items[sel];
+    switch (it.kind) {
+    case Kind::Running:
+        if (actions.resume) {
+            actions.resume();
+        }
+        break;
+    case Kind::Game:
+        if (has_running) {
+            const auto answer = QMessageBox::question(
+                this, tr("Swatch Hub 2"),
+                tr("Close %1 and start %2?\n\nAnything you haven't saved will be lost.")
+                    .arg(running.title, it.game.title));
+            if (answer != QMessageBox::Yes) {
+                return;
+            }
+        }
+        if (actions.start) {
+            actions.start(it.game);
+        }
+        break;
+    case Kind::AllSoftware:
+        if (actions.all_software) {
+            actions.all_software();
+        }
+        break;
+    case Kind::Empty:
+        if (actions.add_games) {
+            actions.add_games();
+        }
+        break;
+    }
+}
+
+void Home::Back() {
+    if (zone != Zone::Row) {
+        zone = Zone::Row;
+        update();
+        return;
+    }
+    if (overlay && actions.resume) {
+        actions.resume();
+    }
+}
+
+void Home::ConfirmClose() {
+    if (!has_running) {
+        return;
+    }
+    const auto answer = QMessageBox::question(
+        this, tr("Swatch Hub 2"),
+        tr("Close %1?\n\nAnything you haven't saved will be lost.").arg(running.title));
+    if (answer == QMessageBox::Yes && actions.close_game) {
+        actions.close_game();
+    }
+}
+
+void Home::OpenOptions() {
+    if (zone != Zone::Row || items.isEmpty()) {
+        return;
+    }
+    const Item it = items[sel];
+    QMenu menu(this);
+    if (it.kind == Kind::Running) {
+        menu.addAction(tr("Resume"), this, [this] { if (actions.resume) actions.resume(); });
+        menu.addAction(tr("Close software"), this, [this] { ConfirmClose(); });
+    } else if (it.kind == Kind::Game) {
+        menu.addAction(has_running ? tr("Close current game and start") : tr("Start"), this,
+                       [this] { Activate(); });
+        if (actions.properties) {
+            menu.addAction(tr("Properties"), this, [this, g = it.game] { actions.properties(g); });
+        }
+    } else {
+        return;
+    }
+    const QRectF r = TileRect(sel, scroll);
+    menu.exec(mapToGlobal(QPoint(int(r.left() + 20), int(r.top() + 20))));
+}
+
+void Home::Navigate(Qt::Key key) {
+    // A menu or a question box is open: steer that instead
+    if (QWidget* popup = QApplication::activePopupWidget() ? QApplication::activePopupWidget()
+                                                           : QApplication::activeModalWidget()) {
+        const Qt::Key k = key == Qt::Key_Enter ? Qt::Key_Return : key;
+        if (k == Qt::Key_Menu) {
+            return;
+        }
+        QWidget* target = popup->focusWidget() ? popup->focusWidget() : popup;
+        QApplication::postEvent(target, new QKeyEvent(QEvent::KeyPress, k, Qt::NoModifier));
+        QApplication::postEvent(target, new QKeyEvent(QEvent::KeyRelease, k, Qt::NoModifier));
+        return;
+    }
+    switch (key) {
+    case Qt::Key_Left: Move(-1, 0); break;
+    case Qt::Key_Right: Move(1, 0); break;
+    case Qt::Key_Up: Move(0, -1); break;
+    case Qt::Key_Down: Move(0, 1); break;
+    case Qt::Key_Enter:
+    case Qt::Key_Return: Activate(); break;
+    case Qt::Key_Escape: Back(); break;
+    case Qt::Key_Menu: OpenOptions(); break;
+    default: break;
+    }
+}
+
+void Home::keyPressEvent(QKeyEvent* event) {
+    switch (event->key()) {
+    case Qt::Key_Left: case Qt::Key_A: Navigate(Qt::Key_Left); break;
+    case Qt::Key_Right: case Qt::Key_D: Navigate(Qt::Key_Right); break;
+    case Qt::Key_Up: case Qt::Key_W: Navigate(Qt::Key_Up); break;
+    case Qt::Key_Down: case Qt::Key_S: Navigate(Qt::Key_Down); break;
+    case Qt::Key_Return: case Qt::Key_Enter: case Qt::Key_Space: Navigate(Qt::Key_Enter); break;
+    case Qt::Key_Escape: case Qt::Key_Backspace: Navigate(Qt::Key_Escape); break;
+    case Qt::Key_X: case Qt::Key_Plus: case Qt::Key_Equal: Navigate(Qt::Key_Menu); break;
+    default: QWidget::keyPressEvent(event); return;
+    }
+    event->accept();
+}
+
+void Home::mousePressEvent(QMouseEvent* event) {
+    const QPointF p = event->position();
+    if (const int t = HitTile(p); t >= 0) {
+        zone = Zone::Row;
+        if (event->button() == Qt::RightButton) {
+            Select(t);
+            OpenOptions();
+        } else if (t == sel) {
+            Activate();
+        } else {
+            Select(t);
+        }
+        return;
+    }
+    if (const int d = HitDock(p); d >= 0) {
+        zone = Zone::Dock;
+        dock_sel = d;
+        update();
+        dock[d].act();
+        return;
+    }
+    // Hints along the bottom
+    const qreal u = Unit();
+    if (p.y() > 985 * u && p.x() > width() - 520 * u) {
+        if (p.x() > width() - 230 * u) {
+            Activate();
+        } else {
+            OpenOptions();
+        }
+    }
+}
+
+void Home::mouseMoveEvent(QMouseEvent* event) {
+    const int d = HitDock(event->position());
+    if (d >= 0 && (zone != Zone::Dock || dock_sel != d)) {
+        zone = Zone::Dock;
+        dock_sel = d;
+        update();
+    }
+}
+
+void Home::wheelEvent(QWheelEvent* event) {
+    zone = Zone::Row;
+    const int delta = event->angleDelta().y() + event->angleDelta().x();
+    if (delta != 0) {
+        Select(sel + (delta < 0 ? 1 : -1));
+    }
+}
+
+void Home::Tick() {
+    if (!isVisible()) {
+        frame_timer.stop();
+        return;
+    }
+    const qreal target = TargetScroll();
+    scroll += (target - scroll) * 0.22;
+    if (std::abs(target - scroll) < 0.5) {
+        scroll = target;
+    }
+    glow_phase += 0.016 / 1.8;
+    if (glow_phase > 1) {
+        glow_phase -= 1;
+    }
+    update();
+}
+
+void Home::UpdateBackground() {
+    if (items.isEmpty() || width() <= 0) {
+        return;
+    }
+    const GameEntry& g = items[std::clamp(sel, 0, int(items.size()) - 1)].game;
+    const quint64 id = g.icon.isNull() ? 0 : (g.program_id ? g.program_id : qHash(g.path));
+    if (id == background_id && !background.isNull() && background.size() == size()) {
+        return;
+    }
+    background_id = id;
+    if (g.icon.isNull()) {
+        background = QPixmap();
+        return;
+    }
+    // Blur by shrinking hard and scaling back up smoothly
+    const QImage tiny = g.icon.toImage().scaled(24, 24, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    const QImage soft = tiny.scaled(96, 96, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    background = QPixmap::fromImage(
+        soft.scaled(size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
+}
+
+// ---------- Painting ----------
+
+void Home::paintEvent(QPaintEvent*) {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
+    PaintBackground(p);
+    PaintTopBar(p);
+
+    const qreal u = Unit();
+    for (int i = 0; i < items.size(); ++i) {
+        const QRectF r = TileRect(i, scroll);
+        if (r.right() < -50 || r.left() > width() + 50) {
+            continue;
+        }
+        PaintTile(p, i, r, i == sel);
+    }
+    // Title above the selected tile
+    if (zone == Zone::Row && !items.isEmpty()) {
+        const Item& it = items[sel];
+        QString title = it.kind == Kind::AllSoftware ? tr("All Software")
+                        : it.kind == Kind::Empty     ? tr("Get started")
+                                                     : it.game.title;
+        const QRectF r = TileRect(sel, scroll);
+        p.setFont(Font(30 * u));
+        p.setPen(Accent);
+        const QFontMetricsF fm(p.font());
+        title = fm.elidedText(title, Qt::ElideRight, std::max<qreal>(r.width() * 2.2, 400 * u));
+        p.drawText(QPointF(r.left() + 4 * u, r.top() - 26 * u), title);
+    }
+    PaintDock(p);
+    PaintBottomBar(p);
+}
+
+void Home::PaintBackground(QPainter& p) {
+    const QRectF all = rect();
+    if (overlay) {
+        // See-through: the paused game stays visible, dimmed
+        QLinearGradient g(0, 0, 0, height());
+        g.setColorAt(0, QColor(8, 10, 14, 190));
+        g.setColorAt(0.32, QColor(8, 10, 14, 100));
+        g.setColorAt(0.62, QColor(8, 10, 14, 120));
+        g.setColorAt(1, QColor(8, 10, 14, 225));
+        p.fillRect(all, g);
+        return;
+    }
+    p.fillRect(all, Base);
+    if (!background.isNull()) {
+        p.setOpacity(0.55);
+        p.drawPixmap(QPointF((width() - background.width()) / 2.0, (height() - background.height()) / 2.0),
+                     background);
+        p.setOpacity(1);
+    } else {
+        QRadialGradient glow(width() * 0.75, height() * 0.3, width() * 0.7);
+        glow.setColorAt(0, QColor(70, 60, 120));
+        glow.setColorAt(1, Base);
+        p.fillRect(all, glow);
+    }
+    QLinearGradient side(0, 0, width(), 0);
+    side.setColorAt(0, QColor(14, 16, 20, 210));
+    side.setColorAt(0.55, QColor(14, 16, 20, 0));
+    p.fillRect(all, side);
+    QLinearGradient vert(0, 0, 0, height());
+    vert.setColorAt(0, QColor(14, 16, 20, 140));
+    vert.setColorAt(0.3, QColor(14, 16, 20, 0));
+    vert.setColorAt(0.55, QColor(14, 16, 20, 0));
+    vert.setColorAt(1, QColor(14, 16, 20, 210));
+    p.fillRect(all, vert);
+}
+
+void Home::PaintTopBar(QPainter& p) {
+    const qreal u = Unit();
+    // Profile bubble
+    const QRectF av(36 * u, 36 * u, 72 * u, 72 * u);
+    QLinearGradient ag(av.topLeft(), av.bottomRight());
+    ag.setColorAt(0, QColor(255, 93, 115));
+    ag.setColorAt(1, QColor(255, 179, 71));
+    p.setPen(QPen(QColor(255, 255, 255, 230), 3.5 * u));
+    p.setBrush(ag);
+    p.drawEllipse(av);
+    if (zone == Zone::Avatar) {
+        p.setPen(QPen(Accent, 4.5 * u));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(av.adjusted(-6 * u, -6 * u, 6 * u, 6 * u));
+    }
+    p.setPen(Qt::white);
+    p.setFont(Font(32 * u, QFont::Bold));
+    p.drawText(av, Qt::AlignCenter, user_name.left(1).toUpper());
+
+    // Right side: [Game paused] clock wifi [battery]
+    qreal x = width() - 64 * u;
+    const qreal cy = 74 * u;
+    if (battery_known) {
+        const QRectF b(x - 36 * u, cy - 10 * u, 31 * u, 20 * u);
+        p.setPen(QPen(Text, 2.2 * u));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(b, 4 * u, 4 * u);
+        p.setPen(Qt::NoPen);
+        p.setBrush(Text);
+        p.drawRoundedRect(QRectF(b.right() + 1.5 * u, cy - 4 * u, 3 * u, 8 * u), 1 * u, 1 * u);
+        p.setBrush(battery_percent <= 15 && !battery_charging ? QColor(255, 107, 125) : Text);
+        p.drawRoundedRect(QRectF(b.left() + 3 * u, b.top() + 3 * u, (b.width() - 6 * u) * battery_percent / 100.0, b.height() - 6 * u), 2 * u, 2 * u);
+        x = b.left() - 10 * u;
+        p.setPen(Text);
+        p.setFont(Font(25 * u));
+        const QString pct = QStringLiteral("%1%").arg(battery_percent);
+        const qreal w = QFontMetricsF(p.font()).horizontalAdvance(pct);
+        p.drawText(QPointF(x - w, cy + 9 * u), pct);
+        x -= w + 18 * u;
+    }
+    // Wi-Fi arcs
+    p.setPen(QPen(Text, 3.2 * u, Qt::SolidLine, Qt::RoundCap));
+    p.setBrush(Qt::NoBrush);
+    const QPointF wc(x - 16 * u, cy + 10 * u);
+    for (int i = 1; i <= 3; ++i) {
+        const qreal r = 7.5 * u * i;
+        p.drawArc(QRectF(wc.x() - r, wc.y() - r, 2 * r, 2 * r), 45 * 16, 90 * 16);
+    }
+    p.setPen(Qt::NoPen);
+    p.setBrush(Text);
+    p.drawEllipse(wc, 2.6 * u, 2.6 * u);
+    x -= 50 * u;
+    // Clock
+    const QString clock = QLocale::system().toString(QTime::currentTime(), QStringLiteral("h:mmAP"));
+    p.setFont(Font(32 * u));
+    p.setPen(Text);
+    const qreal cw = QFontMetricsF(p.font()).horizontalAdvance(clock);
+    p.drawText(QPointF(x - cw, cy + 11 * u), clock);
+    x -= cw + 22 * u;
+    if (overlay) {
+        p.setFont(Font(21 * u, QFont::Bold));
+        const QString text = tr("Game paused");
+        const qreal tw = QFontMetricsF(p.font()).horizontalAdvance(text);
+        const QRectF pill(x - tw - 46 * u, cy - 19 * u, tw + 46 * u, 38 * u);
+        p.setBrush(QColor(255, 255, 255, 40));
+        p.setPen(Qt::NoPen);
+        p.drawRoundedRect(pill, 19 * u, 19 * u);
+        p.setBrush(Text);
+        p.drawRect(QRectF(pill.left() + 16 * u, cy - 8 * u, 4 * u, 16 * u));
+        p.drawRect(QRectF(pill.left() + 23 * u, cy - 8 * u, 4 * u, 16 * u));
+        p.setPen(Text);
+        p.drawText(QPointF(pill.left() + 36 * u, cy + 7.5 * u), text);
+    }
+}
+
+void Home::PaintTile(QPainter& p, int index, const QRectF& r, bool selected) {
+    const qreal u = Unit();
+    const Item& it = items[index];
+    const qreal radius = 16 * u;
+
+    // Shadow
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(0, 0, 0, 70));
+    p.drawRoundedRect(r.translated(0, 8 * u), radius, radius);
+
+    QPainterPath clip;
+    clip.addRoundedRect(r, radius, radius);
+    p.save();
+    p.setClipPath(clip);
+    switch (it.kind) {
+    case Kind::Game:
+    case Kind::Running:
+        if (!it.game.icon.isNull()) {
+            p.drawPixmap(r.toRect(), it.game.icon);
+        } else {
+            const QColor c = Hue(it.game.title);
+            QLinearGradient g(r.topLeft(), r.bottomRight());
+            g.setColorAt(0, c.lighter(115));
+            g.setColorAt(1, c.darker(170));
+            p.fillRect(r, g);
+            p.setPen(Qt::white);
+            p.setFont(Font(30 * u, QFont::ExtraBold));
+            p.drawText(r.adjusted(22 * u, 22 * u, -22 * u, -22 * u),
+                       Qt::AlignLeft | Qt::AlignBottom | Qt::TextWordWrap, it.game.title);
+        }
+        break;
+    case Kind::AllSoftware: {
+        p.fillRect(r, Panel);
+        p.setBrush(QColor(174, 180, 189, 140));
+        const qreal s = 50 * u, g = 10 * u;
+        const QPointF c = r.center() - QPointF(0, 18 * u);
+        for (int i = 0; i < 4; ++i) {
+            const QRectF sq(c.x() - s - g / 2 + (i % 2) * (s + g), c.y() - s - g / 2 + (i / 2) * (s + g), s, s);
+            p.drawRoundedRect(sq, 9 * u, 9 * u);
+        }
+        p.setPen(Text);
+        p.setFont(Font(23 * u));
+        p.drawText(r.adjusted(0, 0, 0, -26 * u), Qt::AlignHCenter | Qt::AlignBottom, tr("All Software"));
+        break;
+    }
+    case Kind::Empty:
+        p.fillRect(r, Panel);
+        p.setPen(Text);
+        p.setFont(Font(26 * u, QFont::Bold));
+        p.drawText(r.adjusted(24 * u, 0, -24 * u, -40 * u), Qt::AlignCenter | Qt::TextWordWrap,
+                   tr("No games yet"));
+        p.setPen(TextDim);
+        p.setFont(Font(19 * u, QFont::Normal));
+        p.drawText(r.adjusted(24 * u, 60 * u, -24 * u, 0), Qt::AlignCenter | Qt::TextWordWrap,
+                   tr("Press A to add a games folder"));
+        break;
+    }
+    p.restore();
+
+    if (selected && zone == Zone::Row) {
+        const qreal pulse = 0.5 + 0.5 * std::sin(glow_phase * 2 * std::numbers::pi);
+        QColor glow = Accent;
+        glow.setAlphaF(0.25 + 0.2 * pulse);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(glow, 14 * u));
+        p.drawRoundedRect(r.adjusted(-8 * u, -8 * u, 8 * u, 8 * u), radius + 8 * u, radius + 8 * u);
+        p.setPen(QPen(Accent.lighter(100 + int(20 * pulse)), 5.5 * u));
+        p.drawRoundedRect(r.adjusted(-8 * u, -8 * u, 8 * u, 8 * u), radius + 8 * u, radius + 8 * u);
+    }
+    if (it.kind == Kind::Running) {
+        p.setFont(Font(19 * u, QFont::Bold));
+        const QString text = tr("Running");
+        const qreal tw = QFontMetricsF(p.font()).horizontalAdvance(text);
+        const QRectF pill(r.center().x() - (tw + 44 * u) / 2, r.bottom() - 17 * u, tw + 44 * u, 34 * u);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(56, 60, 69));
+        p.drawRoundedRect(pill, 17 * u, 17 * u);
+        p.setBrush(QColor(61, 220, 151));
+        p.drawEllipse(QPointF(pill.left() + 18 * u, pill.center().y()), 5 * u, 5 * u);
+        p.setPen(Text);
+        p.drawText(pill.adjusted(30 * u, 0, 0, 0), Qt::AlignVCenter | Qt::AlignLeft, text);
+    }
+
+}
+
+void Home::PaintDock(QPainter& p) {
+    const qreal u = Unit();
+    for (int i = 0; i < dock.size(); ++i) {
+        QRectF r = DockRect(i);
+        const bool focus = zone == Zone::Dock && i == dock_sel;
+        if (focus) {
+            r = r.adjusted(-5 * u, -5 * u, 5 * u, 5 * u);
+        }
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0, 0, 0, 60));
+        p.drawEllipse(r.translated(0, 4 * u));
+        p.setBrush(focus ? QColor(90, 98, 112, 235) : DockFill);
+        p.drawEllipse(r);
+        if (focus) {
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(Accent, 5 * u));
+            p.drawEllipse(r);
+        }
+        const qreal s = r.width() * 0.48;
+        PaintIcon(p, dock[i].icon, QRectF(r.center().x() - s / 2, r.center().y() - s / 2, s, s), dock[i].color);
+        if (focus) {
+            p.setFont(Font(20 * u));
+            const qreal tw = QFontMetricsF(p.font()).horizontalAdvance(dock[i].label);
+            const QRectF tip(r.center().x() - tw / 2 - 16 * u, r.top() - 62 * u, tw + 32 * u, 44 * u);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(56, 60, 69));
+            p.drawRoundedRect(tip, 10 * u, 10 * u);
+            p.setPen(Text);
+            p.drawText(tip, Qt::AlignCenter, dock[i].label);
+        }
+    }
+}
+
+void Home::PaintBottomBar(QPainter& p) {
+    const qreal u = Unit();
+    const qreal y = 988 * u;
+    p.setPen(QPen(QColor(255, 255, 255, 60), 2.5 * u));
+    p.drawLine(QPointF(20 * u, y), QPointF(width() - 20 * u, y));
+    // Controller glyph
+    p.setPen(QPen(Text, 2.2 * u));
+    p.setBrush(Qt::NoBrush);
+    const QRectF pad(48 * u, y + 24 * u, 90 * u, 40 * u);
+    p.drawRoundedRect(QRectF(pad.left(), pad.top(), 18 * u, pad.height()), 9 * u, 9 * u);
+    p.drawRoundedRect(QRectF(pad.right() - 18 * u, pad.top(), 18 * u, pad.height()), 9 * u, 9 * u);
+    p.drawRoundedRect(QRectF(pad.left() + 20 * u, pad.top() + 2 * u, pad.width() - 40 * u, pad.height() - 4 * u), 3 * u, 3 * u);
+
+    // Hints: (+) Options   (A) Start
+    QString start = tr("Start");
+    if (zone == Zone::Row && !items.isEmpty()) {
+        const Kind k = items[sel].kind;
+        start = k == Kind::Running ? tr("Resume") : k == Kind::Game ? tr("Start") : k == Kind::Empty ? tr("Add") : tr("Open");
+    } else if (zone == Zone::Dock) {
+        start = tr("Open");
+    }
+    p.setFont(Font(28 * u, QFont::Normal));
+    const QFontMetricsF fm(p.font());
+    qreal x = width() - 48 * u;
+    const qreal cy = y + 46 * u;
+    const auto hint = [&](const QString& glyph, const QString& label) {
+        const qreal lw = fm.horizontalAdvance(label);
+        x -= lw;
+        p.setPen(Text);
+        p.drawText(QPointF(x, cy + 10 * u), label);
+        x -= 48 * u;
+        p.setPen(Qt::NoPen);
+        p.setBrush(Text);
+        p.drawEllipse(QRectF(x, cy - 18 * u, 36 * u, 36 * u));
+        p.setPen(Base);
+        p.setFont(Font(22 * u, QFont::ExtraBold));
+        p.drawText(QRectF(x, cy - 18 * u, 36 * u, 36 * u), Qt::AlignCenter, glyph);
+        p.setFont(Font(28 * u, QFont::Normal));
+        x -= 44 * u;
+    };
+    hint(QStringLiteral("A"), start);
+    hint(QStringLiteral("+"), tr("Options"));
+}
+
+void Home::PaintIcon(QPainter& p, const QString& name, const QRectF& r, const QColor& color) {
+    const qreal w = r.width();
+    p.save();
+    p.setPen(QPen(color, w * 0.085, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setBrush(Qt::NoBrush);
+    if (name == QStringLiteral("grid")) {
+        const qreal s = w * 0.4, g = w * 0.18;
+        for (int i = 0; i < 4; ++i) {
+            p.drawRoundedRect(QRectF(r.left() + (i % 2) * (s + g) + w * 0.01, r.top() + (i / 2) * (s + g) + w * 0.01, s, s), w * 0.08, w * 0.08);
+        }
+    } else if (name == QStringLiteral("plus")) {
+        p.drawRoundedRect(r.adjusted(w * 0.05, w * 0.05, -w * 0.05, -w * 0.05), w * 0.2, w * 0.2);
+        p.drawLine(QPointF(r.center().x(), r.top() + w * 0.3), QPointF(r.center().x(), r.bottom() - w * 0.3));
+        p.drawLine(QPointF(r.left() + w * 0.3, r.center().y()), QPointF(r.right() - w * 0.3, r.center().y()));
+    } else if (name == QStringLiteral("album")) {
+        const QRectF f(r.left(), r.top() + w * 0.18, w * 0.8, w * 0.68);
+        p.drawRoundedRect(f, w * 0.08, w * 0.08);
+        p.drawPolyline(QPolygonF({QPointF(f.left() + w * 0.06, f.bottom() - w * 0.08), QPointF(f.left() + w * 0.28, f.top() + w * 0.32), QPointF(f.left() + w * 0.45, f.bottom() - w * 0.2), QPointF(f.left() + w * 0.56, f.top() + w * 0.42), QPointF(f.right() - w * 0.06, f.bottom() - w * 0.08)}));
+        p.drawPolyline(QPolygonF({QPointF(r.left() + w * 0.2, r.top() + w * 0.08), QPointF(r.right(), r.top() + w * 0.08), QPointF(r.right(), r.bottom() - w * 0.3)}));
+    } else if (name == QStringLiteral("pad")) {
+        QPainterPath body;
+        body.addRoundedRect(QRectF(r.left(), r.top() + w * 0.22, w, w * 0.56), w * 0.26, w * 0.26);
+        p.drawPath(body);
+        p.drawLine(QPointF(r.left() + w * 0.28, r.center().y() - w * 0.1), QPointF(r.left() + w * 0.28, r.center().y() + w * 0.1));
+        p.drawLine(QPointF(r.left() + w * 0.18, r.center().y()), QPointF(r.left() + w * 0.38, r.center().y()));
+        p.setBrush(color);
+        p.drawEllipse(QPointF(r.right() - w * 0.3, r.center().y() - w * 0.05), w * 0.035, w * 0.035);
+        p.drawEllipse(QPointF(r.right() - w * 0.2, r.center().y() + w * 0.06), w * 0.035, w * 0.035);
+    } else if (name == QStringLiteral("gear")) {
+        p.drawEllipse(r.center(), w * 0.17, w * 0.17);
+        for (int i = 0; i < 8; ++i) {
+            const qreal a = i * std::numbers::pi / 4;
+            p.drawLine(r.center() + QPointF(std::cos(a), std::sin(a)) * w * 0.3, r.center() + QPointF(std::cos(a), std::sin(a)) * w * 0.47);
+        }
+    } else if (name == QStringLiteral("screen")) {
+        const qreal c = w * 0.28;
+        p.drawPolyline(QPolygonF({QPointF(r.left(), r.top() + c), r.topLeft(), QPointF(r.left() + c, r.top())}));
+        p.drawPolyline(QPolygonF({QPointF(r.right() - c, r.top()), r.topRight(), QPointF(r.right(), r.top() + c)}));
+        p.drawPolyline(QPolygonF({QPointF(r.right(), r.bottom() - c), r.bottomRight(), QPointF(r.right() - c, r.bottom())}));
+        p.drawPolyline(QPolygonF({QPointF(r.left() + c, r.bottom()), r.bottomLeft(), QPointF(r.left(), r.bottom() - c)}));
+    } else if (name == QStringLiteral("power")) {
+        p.drawLine(QPointF(r.center().x(), r.top()), QPointF(r.center().x(), r.center().y()));
+        p.drawArc(r.adjusted(w * 0.05, w * 0.12, -w * 0.05, w * 0.02), 60 * 16, -300 * 16);
+    }
+    p.restore();
+}
+
+} // namespace SwatchHub

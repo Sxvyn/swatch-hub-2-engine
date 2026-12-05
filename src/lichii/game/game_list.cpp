@@ -190,7 +190,7 @@ GameList::GameList(FileSys::VirtualFilesystem vfs_, FileSys::ManualContentProvid
 
     connect(controller_navigation, &ControllerNavigation::TriggerKeyboardEvent, this,
             [this](Qt::Key key) {
-                if (system.IsPoweredOn()) {
+                if (system.IsPoweredOn() || !controller_enabled) {
                     return;
                 }
                 if (!this->isActiveWindow()) {

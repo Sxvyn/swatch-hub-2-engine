@@ -60,6 +60,12 @@ class EmuThread;
 namespace HubBridge {
 class Server;
 }
+namespace SwatchHub {
+class Home;
+class PadInput;
+struct GameEntry;
+struct HomeActions;
+}
 class GameList;
 class GImageInfo;
 class GRenderWindow;
@@ -687,6 +693,22 @@ private:
     bool close_pending = false;
     /// Swatch Hub 2 control channel; only set when the hub started this process.
     std::unique_ptr<HubBridge::Server> hub_bridge;
+
+    // Swatch Hub 2 Home: the start screen, and the overlay the Home button opens over a game.
+    SwatchHub::Home* swatch_home = nullptr;
+    SwatchHub::Home* swatch_overlay = nullptr;
+    SwatchHub::PadInput* swatch_pad = nullptr;
+    QWidget* swatch_container = nullptr;
+    bool swatch_paused_game = false;
+    void SetupSwatchHome(bool launching_content);
+    SwatchHub::HomeActions SwatchActions(bool overlay);
+    SwatchHub::GameEntry SwatchCurrentGame();
+    void SwatchRefreshGames();
+    void SwatchShowHome();
+    void SwatchHomePressed();
+    void SwatchResume();
+    bool SwatchStopGame();
+    void SwatchStartGame(const QString& path, const QString& title);
     // The "Close Lichii?" card while it is shown (ConfirmClose)
     QPointer<QDialog> close_confirmation;
     // The path to the game currently running

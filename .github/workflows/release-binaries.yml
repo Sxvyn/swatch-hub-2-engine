@@ -750,7 +750,7 @@ jobs:
         if: startsWith(matrix.platform, 'windows')
         shell: pwsh
         run: |
-          foreach ($file in 'lichii.exe', 'eden-cli.exe', 'flyhigh.dll', 'licenses/flyhigh/LICENSE', 'licenses/flyhigh/NOTICE') {
+          foreach ($file in 'SwatchHub2.exe', 'eden-cli.exe', 'flyhigh.dll', 'licenses/flyhigh/LICENSE', 'licenses/flyhigh/NOTICE') {
             if (-not (Test-Path "build/release/bin/$file" -PathType Leaf)) {
               throw "build/release/bin/$file was not produced"
             }
@@ -758,7 +758,7 @@ jobs:
           # Symbols ship as their own artifact, not in the release zip.
           New-Item -ItemType Directory -Force build/release/symbols | Out-Null
           Move-Item build/release/bin/*.pdb build/release/symbols/
-          windeployqt --release --no-translations build/release/bin/lichii.exe
+          windeployqt --release --no-translations build/release/bin/SwatchHub2.exe
           if (Get-ChildItem -Recurse build/release/bin -Filter 'GFSDK_*') {
             throw 'build/release/bin holds Nsight Aftermath files, which must not ship'
           }
@@ -972,7 +972,7 @@ jobs:
           fi
 
           cat > notes.md <<EOF
-          Swatch Hub 2 engine: Lichii with the Swatch Hub 2 bridge, built from \`${GITHUB_REF_NAME}\` at ${GITHUB_SHA}. Unzip it next to Swatch Hub 2 (or point Swatch Hub 2 at its lichii.exe).
+          Swatch Hub 2, built from \`${GITHUB_REF_NAME}\` at ${GITHUB_SHA}. Unzip it anywhere and run \`SwatchHub2.exe\`. Your Lichii settings, keys and game folders are picked up automatically.
 
           ## Linux
 
@@ -987,7 +987,7 @@ jobs:
 
           ## Windows
 
-          Windows packages are in-place zip files: extract and run \`lichii.exe\`, or \`eden-cli.exe\` from a terminal.
+          Windows packages are in-place zip files: extract and run \`SwatchHub2.exe\`.
 
           $({
             row "amd64 / x86_64" "$(link zip lichii-windows-x86_64.zip)" "$(link "PGO zip" lichii-windows-x86_64-pgo.zip)" "Both built with clang-cl and ThinLTO; the PGO zip adds a profile trained on Ocarina of Time"
@@ -1004,7 +1004,7 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --verify-tag \
             --prerelease \
-            --title "Swatch Hub 2 engine build ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})" \
+            --title "Swatch Hub 2 build ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})" \
             --notes-file notes.md
 
       # LICHII_BUILD_TAG is baked into every binary as build-<run number>, and the update checker

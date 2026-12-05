@@ -109,6 +109,9 @@ public:
 
     void ResetViewMode();
 
+    /// Swatch Hub 2: off while the Home screen covers the library, so A can't start a hidden game.
+    void SetControllerEnabled(bool enabled) { controller_enabled = enabled; }
+
 public slots:
     void SetNupConversionRunning(bool running);
     void SetNxToolRunning(bool running);
@@ -210,6 +213,7 @@ private:
     Settings::GameListMode game_list_mode;
 
     ControllerNavigation* controller_navigation = nullptr;
+    bool controller_enabled = true;
 
     QVariantAnimation* vertical_scroll = nullptr;
     QVariantAnimation* horizontal_scroll = nullptr;

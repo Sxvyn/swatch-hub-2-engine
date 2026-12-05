@@ -46,6 +46,8 @@
 #include "bootmanager.h"
 #include "lichii/bug_report_dialog.h"
 #include "lichii/hub/hub_bridge.h"
+#include "lichii/swatch/swatch_glue.h"
+#include "lichii/swatch/swatch_home.h"
 #include "lichii/game/game_list.h"
 #include "lichii/mod_store/mod_store_dialog.h"
 #include "lichii/nup_dialogs.h"
@@ -798,19 +800,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
             OnStartGame();
             return true;
         };
-        hub_actions.stop = [this] {
-            // The hub already asked the player, so no confirmation here.
-            if (!emulation_running || shutdown_game_in_progress || shutdown_dialog) {
-                return false;
-            }
-            play_time_manager->Stop();
-            if (OnShutdownBegin()) {
-                OnShutdownBeginDialog(QString{});
-            } else {
-                OnEmulationStopped();
-            }
-            return true;
-        };
+        hub_actions.stop = [this] { return SwatchStopGame(); };
         hub_actions.focus = [this] {
             QWidget* target = render_window && render_window->isVisible()
                                   ? static_cast<QWidget*>(render_window)
@@ -820,6 +810,8 @@ MainWindow::MainWindow(bool has_broken_vulkan)
         };
         hub_bridge = std::make_unique<HubBridge::Server>(this, std::move(hub_actions));
     }
+
+    SetupSwatchHome(launching_content);
 
     if (!launch_home) {
         game_list->PopulateAsync(UISettings::values.game_dirs);
@@ -1396,6 +1388,7 @@ void MainWindow::InitializeWidgets() {
                                         .help = ui->menu_Help},
                                        content);
     ui->horizontalLayout->addWidget(launcher);
+    swatch_container = content;
     connect(launcher, &Spotlight::Launcher::RescanRequested, this, &MainWindow::OnGameListRefresh);
     connect(game_list, &GameList::OpenGameModsRequested, this,
             [this](u64 title_id, const std::string& file_name) {
@@ -1967,11 +1960,7 @@ void MainWindow::InitializeHotkeys() {
     });
     connect_shortcut(QStringLiteral("Change Adapting Filter"), &MainWindow::OnToggleAdaptingFilter);
     connect_shortcut(QStringLiteral("Change Docked Mode"), &MainWindow::OnToggleDockedMode);
-    connect_shortcut(QStringLiteral("HOME Button"), [this] {
-        if (emulation_running) {
-            QtCommon::system->GetAppletManager().PressHomeButton();
-        }
-    });
+    connect_shortcut(QStringLiteral("HOME Button"), [this] { SwatchHomePressed(); });
     connect_shortcut(QStringLiteral("Change GPU Mode"), &MainWindow::OnToggleGpuAccuracy);
     connect_shortcut(QStringLiteral("Audio Mute/Unmute"), &MainWindow::OnMute);
     connect_shortcut(QStringLiteral("Audio Volume Down"), &MainWindow::OnDecreaseVolume);
@@ -3268,6 +3257,9 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     loading_screen->show();
 
     emulation_running = true;
+    if (swatch_home) {
+        swatch_home->hide();
+    }
     if (hub_bridge) {
         hub_bridge->Broadcast(QStringLiteral("started ") + display_title);
     }
@@ -3580,6 +3572,14 @@ void MainWindow::OnEmulationStopped() {
     QtCommon::system->HIDCore().ReloadInputDevices();
     UpdateStatusButtons();
     LOG_INFO(Frontend, "Emulation cleanup completed");
+    if (swatch_overlay) {
+        swatch_overlay->hide();
+        swatch_overlay->ClearRunning();
+        swatch_paused_game = false;
+    }
+    if (!close_pending && !boot_in_progress && !hub_bridge) {
+        QTimer::singleShot(0, this, [this] { SwatchShowHome(); });
+    }
     if (hub_bridge) {
         hub_bridge->Broadcast(QStringLiteral("stopped"));
         // Started by Swatch Hub 2: leave together with the game, back to the hub's Home.
@@ -7177,7 +7177,8 @@ void MainWindow::UpdateWindowTitle(std::string_view title_name, std::string_view
 
     const auto override_title =
         fmt::format(fmt::runtime(std::string(Common::g_title_bar_format_idle)), build_id);
-    const auto window_title = override_title.empty() ? lichii_title : override_title;
+    const auto window_title = override_title.empty() ? std::string("Swatch Hub 2") : override_title;
+    (void)lichii_title;
 
     if (title_name.empty()) {
         setWindowTitle(QString::fromStdString(window_title));
@@ -8241,3 +8242,173 @@ Service::AM::FrontendAppletParameters MainWindow::LibraryAppletParameters(
 #define VMA_IMPLEMENTATION 1
 #include "video_core/vulkan_common/vma.h"
 #endif
+
+// ---------- Swatch Hub 2 Home ----------
+
+void MainWindow::SetupSwatchHome(bool launching_content) {
+    swatch_home = new SwatchHub::Home(SwatchActions(false), swatch_container);
+    swatch_home->hide();
+    swatch_overlay = new SwatchHub::Home(SwatchActions(true), this);
+    swatch_overlay->hide();
+    const QString user = qEnvironmentVariable("USERNAME", qEnvironmentVariable("USER"));
+    swatch_home->SetUserName(user);
+    swatch_overlay->SetUserName(user);
+    connect(game_list, &GameList::PopulatingCompleted, this, [this] { SwatchRefreshGames(); });
+
+    swatch_pad = new SwatchHub::PadInput(QtCommon::system->HIDCore(), this);
+    swatch_pad->on_home = [this] { SwatchHomePressed(); };
+    swatch_pad->on_nav = [this](Qt::Key key) {
+        if (swatch_overlay->isVisible()) {
+            swatch_overlay->Navigate(key);
+        } else if (swatch_home->isVisible() && isActiveWindow()) {
+            swatch_home->Navigate(key);
+        }
+    };
+    swatch_pad->SetNavigation(true);
+    if (!launching_content) {
+        SwatchShowHome();
+    }
+}
+
+SwatchHub::HomeActions MainWindow::SwatchActions(bool overlay) {
+    SwatchHub::HomeActions a;
+    a.start = [this](const SwatchHub::GameEntry& game) { SwatchStartGame(game.path, game.title); };
+    a.resume = [this] { SwatchResume(); };
+    a.close_game = [this] { SwatchStopGame(); };
+    if (!overlay) {
+        a.all_software = [this] {
+            // Lichii's full library sits underneath: show it, Home brings Swatch back
+            swatch_home->hide();
+            game_list->SetControllerEnabled(true);
+        };
+    }
+    a.add_games = [this] { OnGameListAddDirectory(); };
+    a.album = [] {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdString(
+            Common::FS::GetEdenPathString(Common::FS::EdenPath::ScreenshotsDir))));
+    };
+    a.controllers = [this] { OnConfigure(); };
+    a.settings = [this] { OnConfigure(); };
+    a.fullscreen = [this, overlay] {
+        if (overlay || emulation_running) {
+            ui->action_Fullscreen->trigger();
+        } else if (isFullScreen()) {
+            showNormal();
+        } else {
+            showFullScreen();
+        }
+    };
+    a.quit = [this] { close(); };
+    a.properties = [this](const SwatchHub::GameEntry& game) {
+        OnGameListOpenPerGameProperties(game.program_id, game.path.toStdString());
+    };
+    return a;
+}
+
+SwatchHub::GameEntry MainWindow::SwatchCurrentGame() {
+    SwatchHub::GameEntry g;
+    g.title = current_game_title;
+    g.path = current_game_path;
+    if (QtCommon::system->IsPoweredOn()) {
+        g.program_id = QtCommon::system->GetApplicationProcessProgramID();
+        auto image = QtCommon::Game::ReadCustomArtwork(g.program_id);
+        if (!image.empty()) {
+            g.icon.loadFromData(image.data(), static_cast<uint>(image.size()));
+        }
+        if (g.icon.isNull() &&
+            QtCommon::system->GetAppLoader().ReadIcon(image) == Loader::ResultStatus::Success) {
+            g.icon.loadFromData(image.data(), static_cast<uint>(image.size()));
+        }
+    }
+    return g;
+}
+
+void MainWindow::SwatchRefreshGames() {
+    const auto games = SwatchHub::CollectGames(game_list->GetModel());
+    swatch_home->SetGames(games);
+    swatch_overlay->SetGames(games);
+}
+
+void MainWindow::SwatchShowHome() {
+    if (!swatch_home || emulation_running || boot_in_progress) {
+        return;
+    }
+    game_list->SetControllerEnabled(false);
+    swatch_home->ShowEmbedded(swatch_container);
+}
+
+void MainWindow::SwatchHomePressed() {
+    if (!swatch_home) {
+        return;
+    }
+    const bool in_game = emulation_running && QtCommon::system->IsPoweredOn() &&
+                         !QtCommon::system->IsShuttingDown() && render_window->isVisible();
+    if (!in_game) {
+        if (!emulation_running) {
+            SwatchShowHome();
+        }
+        return;
+    }
+    if (swatch_overlay->isVisible()) {
+        SwatchResume();
+        return;
+    }
+    if (ingame_menu && ingame_menu->isVisible()) {
+        ingame_menu->hide();
+    }
+    // Pause the game while Home is open, so the controller only drives the menu
+    swatch_paused_game = QtCommon::emu_thread && QtCommon::emu_thread->IsRunning();
+    if (swatch_paused_game) {
+        OnPauseGame();
+    }
+    swatch_overlay->SetRunning(SwatchCurrentGame());
+    swatch_overlay->ShowOverlay(render_window);
+}
+
+void MainWindow::SwatchResume() {
+    swatch_overlay->hide();
+    if (swatch_paused_game && emulation_running && QtCommon::emu_thread &&
+        !QtCommon::emu_thread->IsRunning()) {
+        OnStartGame();
+    }
+    swatch_paused_game = false;
+    if (render_window->isVisible()) {
+        render_window->activateWindow();
+        render_window->setFocus();
+    }
+}
+
+bool MainWindow::SwatchStopGame() {
+    // Home already asked the player, so no confirmation here.
+    if (!emulation_running || shutdown_game_in_progress || shutdown_dialog) {
+        return false;
+    }
+    swatch_overlay->hide();
+    if (swatch_paused_game && QtCommon::emu_thread && !QtCommon::emu_thread->IsRunning()) {
+        OnStartGame(); // let it run so it can shut down cleanly
+    }
+    swatch_paused_game = false;
+    play_time_manager->Stop();
+    if (OnShutdownBegin()) {
+        OnShutdownBeginDialog(QString{});
+    } else {
+        OnEmulationStopped();
+    }
+    return true;
+}
+
+void MainWindow::SwatchStartGame(const QString& path, const QString& title) {
+    if (emulation_running) {
+        // Switching games from the overlay: close this one, then start the next
+        swatch_overlay->hide();
+        if (swatch_paused_game && QtCommon::emu_thread && !QtCommon::emu_thread->IsRunning()) {
+            OnStartGame();
+        }
+        swatch_paused_game = false;
+        ShutdownGame(tr("%1 starts when this finishes").arg(title));
+        BootGame(path, ApplicationAppletParameters());
+        return;
+    }
+    swatch_home->hide();
+    BootGameFromList(path, StartGameType::Normal);
+}
