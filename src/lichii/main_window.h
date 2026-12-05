@@ -57,6 +57,9 @@
 
 class QtConfig;
 class EmuThread;
+namespace HubBridge {
+class Server;
+}
 class GameList;
 class GImageInfo;
 class GRenderWindow;
@@ -682,6 +685,8 @@ private:
     QMetaObject::Connection startup_qlaunch_connection;
     QMetaObject::Connection library_launch_connection;
     bool close_pending = false;
+    /// Swatch Hub 2 control channel; only set when the hub started this process.
+    std::unique_ptr<HubBridge::Server> hub_bridge;
     // The "Close Lichii?" card while it is shown (ConfirmClose)
     QPointer<QDialog> close_confirmation;
     // The path to the game currently running

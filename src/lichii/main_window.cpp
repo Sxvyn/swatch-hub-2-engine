@@ -45,6 +45,7 @@
 
 #include "bootmanager.h"
 #include "lichii/bug_report_dialog.h"
+#include "lichii/hub/hub_bridge.h"
 #include "lichii/game/game_list.h"
 #include "lichii/mod_store/mod_store_dialog.h"
 #include "lichii/nup_dialogs.h"
@@ -769,6 +770,57 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     if (whats_new_action == WhatsNewDialog::StartupAction::Remember) {
         config->SaveLastSeenRelease(build);
     }
+    // Swatch Hub 2: hand the library (real titles and icons) to the hub after every scan, and
+    // when the hub started this process, let it pause, resume and stop the game.
+    connect(game_list, &GameList::PopulatingCompleted, this,
+            [this] { HubBridge::ExportLibrary(game_list->GetModel()); });
+    if (HubBridge::Enabled()) {
+        HubBridge::Actions hub_actions;
+        hub_actions.status = [this] {
+            if (!emulation_running) {
+                return QStringLiteral("idle");
+            }
+            const bool running = QtCommon::emu_thread && QtCommon::emu_thread->IsRunning();
+            return (running ? QStringLiteral("running ") : QStringLiteral("paused ")) +
+                   current_game_title;
+        };
+        hub_actions.pause = [this] {
+            if (!emulation_running || !QtCommon::emu_thread || !QtCommon::emu_thread->IsRunning()) {
+                return false;
+            }
+            OnPauseGame();
+            return true;
+        };
+        hub_actions.resume = [this] {
+            if (!emulation_running || !QtCommon::emu_thread || QtCommon::emu_thread->IsRunning()) {
+                return false;
+            }
+            OnStartGame();
+            return true;
+        };
+        hub_actions.stop = [this] {
+            // The hub already asked the player, so no confirmation here.
+            if (!emulation_running || shutdown_game_in_progress || shutdown_dialog) {
+                return false;
+            }
+            play_time_manager->Stop();
+            if (OnShutdownBegin()) {
+                OnShutdownBeginDialog(QString{});
+            } else {
+                OnEmulationStopped();
+            }
+            return true;
+        };
+        hub_actions.focus = [this] {
+            QWidget* target = render_window && render_window->isVisible()
+                                  ? static_cast<QWidget*>(render_window)
+                                  : static_cast<QWidget*>(this);
+            target->raise();
+            target->activateWindow();
+        };
+        hub_bridge = std::make_unique<HubBridge::Server>(this, std::move(hub_actions));
+    }
+
     if (!launch_home) {
         game_list->PopulateAsync(UISettings::values.game_dirs);
     }
@@ -3216,6 +3268,9 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     loading_screen->show();
 
     emulation_running = true;
+    if (hub_bridge) {
+        hub_bridge->Broadcast(QStringLiteral("started ") + display_title);
+    }
     fullscreen_hint_shown = false;
     update_input_timer.setInterval(default_input_update_timeout);
     if (ui->action_Fullscreen->isChecked()) {
@@ -3525,6 +3580,13 @@ void MainWindow::OnEmulationStopped() {
     QtCommon::system->HIDCore().ReloadInputDevices();
     UpdateStatusButtons();
     LOG_INFO(Frontend, "Emulation cleanup completed");
+    if (hub_bridge) {
+        hub_bridge->Broadcast(QStringLiteral("stopped"));
+        // Started by Swatch Hub 2: leave together with the game, back to the hub's Home.
+        if (!boot_in_progress) {
+            close_pending = true;
+        }
+    }
     if (close_pending) {
         QTimer::singleShot(0, this, &QWidget::close);
     } else if (!boot_in_progress) {
