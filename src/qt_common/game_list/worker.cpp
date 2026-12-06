@@ -267,7 +267,7 @@ QList<QStandardItem*> MakeGameListEntry(const Scan::Row& row,
         path_item->setData({}, GameListItemPath::VersionTooltipRole);
         path_item->setData(
             translate("%1\nDump current keys from your own console and install them with "
-                      "Tools > Install Decryption Keys.")
+                      "Settings > Keys & Firmware.")
                 .arg(row.missing_key_reason),
             Qt::ToolTipRole);
     } else {

@@ -544,6 +544,15 @@ if (LICHII_USE_QT_MULTIMEDIA)
     target_compile_definitions(lichii PRIVATE LICHII_USE_QT_MULTIMEDIA)
 endif ()
 
+# Swatch Hub 2's Home sounds and music need Qt Multimedia; without it Home is silent.
+target_sources(lichii PRIVATE swatch/swatch_sound.h swatch/swatch_sound.cpp)
+find_package(Qt6 QUIET COMPONENTS Multimedia)
+if (TARGET Qt6::Multimedia)
+    target_link_libraries(lichii PRIVATE Qt6::Multimedia)
+    target_compile_definitions(lichii PRIVATE SWATCH_HAS_MULTIMEDIA)
+    message(STATUS "Swatch Hub 2: Home sounds enabled (Qt Multimedia found)")
+endif()
+
 # Swatch Hub 2's web browser (Home > Web) needs Qt WebEngine; without it, Web opens the
 # system browser instead.
 find_package(Qt6 QUIET COMPONENTS WebEngineCore WebEngineWidgets)

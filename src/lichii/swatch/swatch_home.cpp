@@ -67,9 +67,15 @@ const SettingsCard Cards[] = {
     {QT_TRANSLATE_NOOP("SwatchHome", "Shortcuts"), QT_TRANSLATE_NOOP("SwatchHome", "Keyboard and controller hotkeys"), "keyboard", QColor(255, 196, 64)},
     {QT_TRANSLATE_NOOP("SwatchHome", "System Update"), QT_TRANSLATE_NOOP("SwatchHome", "Get the newest Swatch Hub 2"), "download", QColor(46, 230, 224)},
     {QT_TRANSLATE_NOOP("SwatchHome", "Downloads"), QT_TRANSLATE_NOOP("SwatchHome", "Where web downloads are saved"), "folder", QColor(255, 107, 125)},
+    {QT_TRANSLATE_NOOP("SwatchHome", "Profile"), QT_TRANSLATE_NOOP("SwatchHome", "Photo, name and users"), "person", QColor(196, 139, 255)},
+    {QT_TRANSLATE_NOOP("SwatchHome", "Sounds & Music"), QT_TRANSLATE_NOOP("SwatchHome", "Menu sounds, Home music"), "music", QColor(61, 220, 151)},
+    {QT_TRANSLATE_NOOP("SwatchHome", "Keys & Firmware"), QT_TRANSLATE_NOOP("SwatchHome", "Install prod.keys and system files"), "key", QColor(255, 196, 64)},
 };
 constexpr int UpdateCard = 8;
 constexpr int DownloadsCard = 9;
+constexpr int ProfileCard = 10;
+constexpr int SoundCard = 11;
+constexpr int KeysCard = 12;
 constexpr int CardCount = int(sizeof(Cards) / sizeof(Cards[0]));
 QString Tr(const char* text) {
     return QCoreApplication::translate("SwatchHome", text);
@@ -320,6 +326,20 @@ bool Home::eventFilter(QObject* watched, QEvent* event) {
     return QWidget::eventFilter(watched, event);
 }
 
+void Home::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    if (actions.visible) {
+        actions.visible(true);
+    }
+}
+
+void Home::hideEvent(QHideEvent* event) {
+    QWidget::hideEvent(event);
+    if (actions.visible) {
+        actions.visible(false);
+    }
+}
+
 void Home::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
     UpdateBackground();
@@ -517,6 +537,17 @@ void Home::OpenOptions() {
 }
 
 void Home::Navigate(Qt::Key key) {
+    if (actions.sound) {
+        switch (key) {
+        case Qt::Key_Left: case Qt::Key_Right: case Qt::Key_Up: case Qt::Key_Down:
+            actions.sound(SoundMove);
+            break;
+        case Qt::Key_Enter: case Qt::Key_Return: actions.sound(SoundSelect); break;
+        case Qt::Key_Escape: actions.sound(SoundBack); break;
+        case Qt::Key_Menu: case Qt::Key_F1: actions.sound(SoundOpen); break;
+        default: break;
+        }
+    }
     // A menu or a question box is open: steer that instead
     if (QWidget* popup = QApplication::activePopupWidget() ? QApplication::activePopupWidget()
                                                            : QApplication::activeModalWidget()) {
@@ -606,6 +637,16 @@ void Home::Navigate(Qt::Key key) {
                     if (actions.check_updates) actions.check_updates();
                 } else if (grid_sel == DownloadsCard) {
                     if (actions.choose_downloads_folder) actions.choose_downloads_folder();
+                } else if (grid_sel == ProfileCard) {
+                    int me = 0;
+                    for (int i = 0; i < users.size(); ++i) {
+                        if (users[i].index == current_user) me = i;
+                    }
+                    UserMenu(me);
+                } else if (grid_sel == SoundCard) {
+                    if (actions.sound_settings) actions.sound_settings();
+                } else if (grid_sel == KeysCard) {
+                    if (actions.keys_firmware) actions.keys_firmware();
                 } else if (actions.settings_category) actions.settings_category(grid_sel);
                 else if (actions.settings) actions.settings();
             } else if (grid_sel < games.size()) {
@@ -689,6 +730,7 @@ void Home::mousePressEvent(QMouseEvent* event) {
             if (AvatarRect(i).contains(p) && (i < users.size() || zone == Zone::Avatar)) {
                 zone = Zone::Avatar;
                 avatar_sel = i;
+                if (actions.sound) actions.sound(SoundSelect);
                 Activate();
                 return;
             }
@@ -702,6 +744,7 @@ void Home::mousePressEvent(QMouseEvent* event) {
                 grid_sel = g;
                 update();
                 if (event->button() == Qt::RightButton) Navigate(Qt::Key_Menu);
+                else if (actions.sound) actions.sound(SoundMove);
             }
         } else if (p.y() > 985 * Unit()) {
             SetMode(Mode::Home);
@@ -714,8 +757,10 @@ void Home::mousePressEvent(QMouseEvent* event) {
             Select(t);
             OpenOptions();
         } else if (t == sel) {
+            if (actions.sound) actions.sound(SoundSelect);
             Activate();
         } else {
+            if (actions.sound) actions.sound(SoundMove);
             Select(t);
         }
         return;
@@ -724,6 +769,7 @@ void Home::mousePressEvent(QMouseEvent* event) {
         zone = Zone::Dock;
         dock_sel = d;
         update();
+        if (actions.sound) actions.sound(SoundSelect);
         dock[d].act();
         return;
     }
@@ -1252,8 +1298,11 @@ void Home::UserMenu(int user) {
         if (actions.set_user) actions.set_user(u.index);
         update();
     });
+    if (actions.change_user_photo) {
+        menu.addAction(tr("Change photo"), this, [this, u] { actions.change_user_photo(u.index); });
+    }
     if (actions.change_user_picture) {
-        menu.addAction(tr("Edit profile"), this, [this, u] { actions.change_user_picture(u.index); });
+        menu.addAction(tr("Change name"), this, [this, u] { actions.change_user_picture(u.index); });
     }
     if (actions.add_user) {
         menu.addAction(tr("Add user"), this, [this] { actions.add_user(); });
@@ -1261,8 +1310,9 @@ void Home::UserMenu(int user) {
     if (actions.settings_category) {
         menu.addAction(tr("Manage users"), this, [this] { actions.settings_category(5); });
     }
-    const QRectF a = AvatarRect(user);
-    menu.exec(mapToGlobal(QPoint(int(a.left()), int(a.bottom() + 40))));
+    const QRectF a = mode == Mode::Settings ? GridRect(ProfileCard) : AvatarRect(user);
+    menu.exec(mapToGlobal(QPoint(int(a.left() + (mode == Mode::Settings ? 20 : 0)),
+                                 int(mode == Mode::Settings ? a.top() + 20 : a.bottom() + 40))));
 }
 
 void Home::PaintUsers(QPainter& p) {
@@ -1649,6 +1699,20 @@ void Home::PaintIcon(QPainter& p, const QString& name, const QRectF& r, const QC
             p.drawPoint(QPointF(r.left() + w * (0.2 + i * 0.2), r.top() + w * 0.4));
         }
         p.drawLine(QPointF(r.left() + w * 0.25, r.top() + w * 0.62), QPointF(r.right() - w * 0.25, r.top() + w * 0.62));
+    } else if (name == QStringLiteral("person")) {
+        p.drawEllipse(QPointF(r.center().x(), r.top() + w * 0.3), w * 0.2, w * 0.2);
+        p.drawArc(QRectF(r.left() + w * 0.12, r.top() + w * 0.58, w * 0.76, w * 0.7), 0, 180 * 16);
+    } else if (name == QStringLiteral("music")) {
+        p.drawEllipse(QPointF(r.left() + w * 0.24, r.bottom() - w * 0.18), w * 0.15, w * 0.12);
+        p.drawEllipse(QPointF(r.right() - w * 0.2, r.bottom() - w * 0.28), w * 0.15, w * 0.12);
+        p.drawLine(QPointF(r.left() + w * 0.39, r.bottom() - w * 0.18), QPointF(r.left() + w * 0.39, r.top() + w * 0.2));
+        p.drawLine(QPointF(r.right() - w * 0.05, r.bottom() - w * 0.28), QPointF(r.right() - w * 0.05, r.top() + w * 0.06));
+        p.drawLine(QPointF(r.left() + w * 0.39, r.top() + w * 0.2), QPointF(r.right() - w * 0.05, r.top() + w * 0.06));
+    } else if (name == QStringLiteral("key")) {
+        p.drawEllipse(QPointF(r.left() + w * 0.28, r.center().y()), w * 0.2, w * 0.2);
+        p.drawLine(QPointF(r.left() + w * 0.48, r.center().y()), QPointF(r.right(), r.center().y()));
+        p.drawLine(QPointF(r.right() - w * 0.08, r.center().y()), QPointF(r.right() - w * 0.08, r.center().y() + w * 0.18));
+        p.drawLine(QPointF(r.right() - w * 0.26, r.center().y()), QPointF(r.right() - w * 0.26, r.center().y() + w * 0.14));
     } else if (name == QStringLiteral("power")) {
         p.drawLine(QPointF(r.center().x(), r.top()), QPointF(r.center().x(), r.center().y()));
         p.drawArc(r.adjusted(w * 0.05, w * 0.12, -w * 0.05, w * 0.02), 60 * 16, -300 * 16);

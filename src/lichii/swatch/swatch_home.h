@@ -41,6 +41,9 @@ struct InstallEntry {
     int percent = 0;
 };
 
+/// Menu sounds Home asks for (HomeActions::sound).
+enum HomeSound { SoundMove, SoundSelect, SoundBack, SoundOpen };
+
 struct HomeActions {
     std::function<void(const GameEntry&)> start;
     std::function<void()> resume;     // overlay: back to the paused game
@@ -67,6 +70,15 @@ struct HomeActions {
     std::function<void()> web;
     /// Lets the player pick the folder downloads go to.
     std::function<void()> choose_downloads_folder;
+    /// Picks a new photo for user `index`.
+    std::function<void(int)> change_user_photo;
+    /// Settings cards: menu sounds and music; installing keys and firmware.
+    std::function<void()> sound_settings;
+    std::function<void()> keys_firmware;
+    /// Plays a menu sound (HomeSound).
+    std::function<void(int)> sound;
+    /// Home appeared (true) or went away (false); drives the Home music.
+    std::function<void(bool)> visible;
 };
 
 class Home final : public QWidget {
@@ -104,6 +116,8 @@ protected:
     void wheelEvent(QWheelEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
 
 private:
     enum class Zone { Row, Dock, Avatar };

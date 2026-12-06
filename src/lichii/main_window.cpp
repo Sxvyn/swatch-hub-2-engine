@@ -52,6 +52,7 @@
 #include "lichii/swatch/swatch_browser.h"
 #endif
 #include "lichii/swatch/swatch_glue.h"
+#include "lichii/swatch/swatch_sound.h"
 #include "lichii/swatch/swatch_home.h"
 #include "lichii/swatch/swatch_rebrand.h"
 #include "lichii/game/game_list.h"
@@ -125,6 +126,7 @@
 #include <QComboBox>
 #include <QDate>
 #include <QDesktopServices>
+#include <QMenu>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QElapsedTimer>
@@ -2773,7 +2775,7 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
                 const auto description =
                     (Loader::IsMissingKeyStatus(status)
                          ? tr("%1<br>Dump current keys from your own console and install them "
-                              "with Tools > Install Decryption Keys, then start the game again. "
+                              "with Settings > Keys & Firmware, then start the game again. "
                               "The log names the missing key.",
                               "%1 signifies an error string.")
                          : tr("%1<br>Please redump your files or ask on Discord/Stoat for help.",
@@ -8275,6 +8277,7 @@ Service::AM::FrontendAppletParameters MainWindow::LibraryAppletParameters(
 // ---------- Swatch Hub 2 Home ----------
 
 void MainWindow::SetupSwatchHome(bool launching_content) {
+    swatch_sound = new SwatchHub::Sound(this);
     swatch_home = new SwatchHub::Home(SwatchActions(false), swatch_container);
     swatch_home->hide();
     swatch_overlay = new SwatchHub::Home(SwatchActions(true), this);
@@ -8344,6 +8347,18 @@ SwatchHub::HomeActions MainWindow::SwatchActions(bool overlay) {
     a.change_user_picture = [this, overlay](int index) { SwatchEditUser(index, overlay); };
     a.web = [this, overlay] { SwatchOpenWeb(overlay); };
     a.choose_downloads_folder = [this] { SwatchChooseDownloadsFolder(); };
+    a.change_user_photo = [this, overlay](int index) { SwatchChangeUserPhoto(index, overlay); };
+    a.sound = [this](int which) {
+        if (swatch_sound) swatch_sound->Play(which);
+    };
+    a.visible = [this, overlay](bool shown) {
+        if (swatch_sound) swatch_sound->SetVisible(overlay ? 1 : 0, shown);
+    };
+    a.sound_settings = [this, overlay] {
+        QWidget* home = overlay ? static_cast<QWidget*>(swatch_overlay) : swatch_home;
+        swatch_sound->ShowMenu(home, home->mapToGlobal(home->rect().center()));
+    };
+    a.keys_firmware = [this, overlay] { SwatchKeysMenu(overlay); };
     a.fullscreen = [this, overlay] {
         if (overlay || emulation_running) {
             ui->action_Fullscreen->trigger();
@@ -8736,4 +8751,72 @@ void MainWindow::SwatchOpenWeb(bool overlay) {
     (void)overlay;
     QDesktopServices::openUrl(QUrl(QStringLiteral("https://www.google.com/")));
 #endif
+}
+
+void MainWindow::SwatchChangeUserPhoto(int index, bool overlay) {
+    auto& manager = QtCommon::system->GetProfileManager();
+    const auto uuid = manager.GetUser(static_cast<std::size_t>(std::max(index, 0)));
+    if (!uuid) {
+        return;
+    }
+    const bool reopen = overlay && swatch_overlay->isVisible();
+    if (reopen) {
+        swatch_overlay->hide();
+    }
+    const QString file = QFileDialog::getOpenFileName(
+        this, tr("Choose a profile photo"),
+        QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
+        tr("Images (*.png *.jpg *.jpeg *.bmp *.webp *.gif)"));
+    if (!file.isEmpty()) {
+        QImage image(file);
+        if (image.isNull()) {
+            QMessageBox::warning(this, tr("Profile photo"), tr("That image couldn't be opened."));
+        } else {
+            // Center square crop, like the console's own photo picker
+            const int side = std::min(image.width(), image.height());
+            image = image.copy((image.width() - side) / 2, (image.height() - side) / 2, side, side);
+            if (!SwatchHub::SaveUserPicture(*uuid, QPixmap::fromImage(image))) {
+                QMessageBox::warning(this, tr("Profile photo"), tr("The photo couldn't be saved."));
+            }
+        }
+    }
+    SwatchRefreshUsers();
+    if (reopen && emulation_running && render_window->isVisible()) {
+        swatch_overlay->ShowOverlay(render_window);
+    }
+}
+
+void MainWindow::SwatchKeysMenu(bool overlay) {
+    QWidget* home = overlay ? static_cast<QWidget*>(swatch_overlay) : swatch_home;
+    QMenu menu(home);
+    const bool busy = emulation_running;
+    if (busy) {
+        menu.addAction(tr("Close the game first to install keys or firmware"))->setEnabled(false);
+        menu.addSeparator();
+    }
+    const auto run = [this, overlay](void (MainWindow::*install)()) {
+        // Leave the Home overlay out of the way of the file pickers and progress windows
+        if (overlay && swatch_overlay->isVisible()) {
+            swatch_overlay->hide();
+        }
+        (this->*install)();
+        SwatchRefreshGames();
+    };
+    menu.addAction(tr("Install decryption keys (prod.keys)..."), this,
+                   [run] { run(&MainWindow::OnInstallDecryptionKeys); })
+        ->setEnabled(!busy);
+    menu.addAction(tr("Install firmware from a folder..."), this,
+                   [run] { run(&MainWindow::OnInstallFirmware); })
+        ->setEnabled(!busy);
+    menu.addAction(tr("Install firmware from a ZIP..."), this,
+                   [run] { run(&MainWindow::OnInstallFirmwareFromZIP); })
+        ->setEnabled(!busy);
+    menu.addSeparator();
+    menu.addAction(tr("Open the keys folder"), this, [] {
+        const auto dir = QString::fromStdString(
+            Common::FS::GetEdenPathString(Common::FS::EdenPath::KeysDir));
+        QDir().mkpath(dir);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+    });
+    menu.exec(home->mapToGlobal(home->rect().center()));
 }

@@ -311,8 +311,9 @@ jobs:
           host: windows
           target: desktop
           arch: win64_msvc2022_64
-          # qtwebengine (+ qtwebchannel, qtpositioning) gives Swatch Hub 2 its Web browser
-          modules: qtcharts qtimageformats qtwebengine qtwebchannel qtpositioning
+          # qtwebengine (+ qtwebchannel, qtpositioning) gives Swatch Hub 2 its Web browser;
+          # qtmultimedia plays the Home sounds and music
+          modules: qtcharts qtimageformats qtwebengine qtwebchannel qtpositioning qtmultimedia
           cache: true
 
       # ccache rather than sccache, as in build-check: sccache has no direct mode for clang-cl, so

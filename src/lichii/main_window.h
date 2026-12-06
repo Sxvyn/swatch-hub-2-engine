@@ -64,6 +64,7 @@ namespace SwatchHub {
 class Downloads;
 class Home;
 class PadInput;
+class Sound;
 struct GameEntry;
 struct HomeActions;
 }
@@ -726,6 +727,9 @@ private:
     QString SwatchDownloadsFolder(bool ask);
     bool SwatchChooseDownloadsFolder();
     void SwatchDownloadFinished(const QString& path);
+    SwatchHub::Sound* swatch_sound = nullptr;
+    void SwatchChangeUserPhoto(int index, bool overlay);
+    void SwatchKeysMenu(bool overlay);
     // The "Close Lichii?" card while it is shown (ConfirmClose)
     QPointer<QDialog> close_confirmation;
     // The path to the game currently running

@@ -41,6 +41,13 @@ Home screen that runs your games itself. It is built on [Lichii](https://github.
   otherwise it opens your normal browser). Downloads go to the folder set in **Settings > Downloads**
   (asked the first time), and show on Home as a tile with a progress bar while they run. Game files
   downloaded there are added to the library.
+- **Profile photos**: Settings > Profile (or Options on an avatar) > Change photo picks any image;
+  it's cropped square and saved as the user's picture, which games see too.
+- **Sounds & Music** (`src/lichii/swatch/swatch_sound.*`): menu sounds and a calm built-in Home track,
+  both synthesized on first run (no audio files ship). Settings > Sounds & Music turns them on or off,
+  sets the volume, or picks your own music file (mp3, wav, ogg, flac...). Needs Qt Multimedia.
+- **Keys & Firmware**: Settings > Keys & Firmware installs prod.keys and firmware (from a folder or
+  ZIP), or opens the keys folder.
 - **Hub bridge** (`src/lichii/hub/`): optional pipe for an external launcher, kept for compatibility.
 
 ## Your files
